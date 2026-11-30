@@ -42,6 +42,8 @@ Tools:
 Configuration is by environment variable (there being no daemon config
 file / launchd plist yet, per the above deviation):
 
+- `SEAGLASS_MCP_MODE=messages-only` -- require an explicit live database
+  and disable Contacts, indexed search, desktop delegation and sync.
 - `SEAGLASS_CHAT_DB_SOURCE` -- live Apple database for recent/conversation reads;
   otherwise app config's chat_db_source, then ~/Library/Messages/chat.db.
 - `SEAGLASS_INDEX_DB` (semantic searches only) -- path to a built `index.db`.
@@ -67,8 +69,10 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from mcp.server import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 
+from seaglass.imessage.conversation import fetch_attachment_kinds, fetch_conversation, resolve_sender
 from seaglass.imessage.source import (
     SchemaDriftError,
     apple_to_unix,
@@ -83,10 +87,19 @@ if TYPE_CHECKING:
     from seaglass.index.embed import EmbeddingModel
     from seaglass.search.rerank import CrossEncoderReranker
 
+_mode = os.environ.get("SEAGLASS_MCP_MODE")
+if _mode not in (None, "messages-only"):
+    raise RuntimeError("SEAGLASS_MCP_MODE must be unset or 'messages-only'.")
+_messages_only = _mode == "messages-only"
+_search_disabled = "Search is unavailable in messages-only mode. Use recent_messages or get_conversation."
+
 server = MCPServer(
     name="seaglass",
     version="0.1.0",
     instructions=(
+        "Use recent_messages or get_conversation to read live chat.db. "
+        "Search and sync are unavailable in messages-only mode."
+        if _messages_only else
         "Use recent_messages for current/recent messages directly from live chat.db, "
         "without indexing or loading models; include_text=false checks freshness. "
         "Use search_messages to search the user's iMessage history by topic/content. Good for: "
@@ -236,6 +249,10 @@ def _get_contact_index() -> Optional[ContactIndex]:
 
 def _live_source_path() -> Path:
     value = os.environ.get("SEAGLASS_CHAT_DB_SOURCE")
+    if _messages_only:
+        if not value or not Path(value).is_absolute():
+            raise RuntimeError("Messages-only mode requires an absolute SEAGLASS_CHAT_DB_SOURCE path.")
+        return Path(value)
     if not value:
         from seaglass.app.config import DEFAULT_CHAT_DB_SOURCE, load_config
 
@@ -259,6 +276,11 @@ def _live_chat():
         con.execute("BEGIN")
         yield con
     except (OSError, sqlite3.Error, SchemaDriftError) as error:
+        if _messages_only:
+            raise ToolError(
+                "Live chat.db read failed. Make sure that SEAGLASS_CHAT_DB_SOURCE "
+                "points to a readable Messages database. No fallback was used."
+            ) from error
         raise RuntimeError(
             "Live chat.db read failed. Check SEAGLASS_CHAT_DB_SOURCE and grant "
             "Full Disk Access to the actual MCP/Gateway launcher, then recreate "
@@ -319,15 +341,13 @@ def recent_messages(
             offset=offset, chat_id=chat_id, include_text=include_text,
         )
     has_more = len(rows) > limit
-    from seaglass.search.hydrate import _resolve_sender
-
-    contact_index = _get_contact_index()
+    contact_index = None if _messages_only else _get_contact_index()
     messages = []
     for row in rows[:limit]:
         message = {
             "message_id": row.rowid, "chat_id": row.chat_id, "ts": row.ts,
             "is_from_me": row.is_from_me,
-            "sender": _resolve_sender(row.is_from_me, row.handle, contact_index),
+            "sender": resolve_sender(row.is_from_me, row.handle, contact_index),
             "has_attachment": row.has_attachment,
         }
         if include_text:
@@ -351,7 +371,7 @@ def recent_messages(
 _pipeline_lock = threading.Lock()
 
 
-@server.tool()
+@server.tool(description=_search_disabled if _messages_only else None)
 def search_messages(
     query: str,
     max_sessions: int = 8,
@@ -378,6 +398,8 @@ def search_messages(
     caller often wants. `has_more` and `next_offset` in the result say
     whether paging is worth it and where to resume.
     """
+    if _messages_only:
+        raise ToolError(_search_disabled)
     with _pipeline_lock:
         return _search_messages_impl(
             query, max_sessions=max_sessions, redact=redact, offset=offset
@@ -594,7 +616,7 @@ def _search_messages_impl(
 def _search_live_recent(parsed, *, max_sessions, redact, offset, contact_index, t0):
     from seaglass.search.chat_filter import resolve_chat_id_filter
     from seaglass.search.format import format_search_result
-    from seaglass.search.hydrate import HydratedMessage, _fetch_attachment_kinds, _resolve_sender, sessions_from_messages
+    from seaglass.search.hydrate import HydratedMessage, sessions_from_messages
 
     _bounded_int("max_sessions", max_sessions, 1, 100)
     _bounded_int("offset", offset, 0)
@@ -609,11 +631,11 @@ def _search_live_recent(parsed, *, max_sessions, redact, offset, contact_index, 
             session_page=(offset, max_sessions), chat_ids=sorted(allowed) if allowed is not None else None,
             sender_handles=parsed.people_sender, from_me=parsed.from_me, has_media=parsed.has_media,
         )
-        kinds = _fetch_attachment_kinds(con, [row.rowid for row in rows])
+        kinds = fetch_attachment_kinds(con, [row.rowid for row in rows])
     pairs = [
         (row.chat_id, HydratedMessage(
             message_id=row.rowid, ts=row.ts, is_from_me=row.is_from_me,
-            sender=_resolve_sender(row.is_from_me, row.handle, contact_index),
+            sender=resolve_sender(row.is_from_me, row.handle, contact_index),
             text=row.text, has_attachment=row.has_attachment,
             attachment_kind=kinds.get(row.rowid), handle=row.handle,
         ))
@@ -647,14 +669,12 @@ def get_conversation(chat_id: int, around_ts: Optional[float] = None, limit: int
     given, returns the `limit` messages closest in time to it; otherwise
     returns the most recent `limit` messages in the chat.
     """
-    from seaglass.search.conversation import fetch_conversation
-
     _bounded_int("limit", limit, 1, 100)
     if type(chat_id) is not int:
         raise ValueError("chat_id must be an integer")
     if around_ts is not None:
         _timestamp("around_ts", around_ts)
-    contact_index = _get_contact_index()
+    contact_index = None if _messages_only else _get_contact_index()
     with _live_chat() as chat_con:
         return fetch_conversation(
             chat_con, chat_id=chat_id, around_ts=around_ts, limit=limit,
@@ -674,6 +694,9 @@ def index_status() -> dict:
     after the last sync", which are opposite answers. `n_messages_since_index`
     is that gap; `stale` is the same thing as a yes/no.
     """
+    if _messages_only:
+        return {"search_available": False, "reason": _search_disabled, "stale": None}
+
     status: dict = {
         "index_db": _resolve_path("SEAGLASS_INDEX_DB", lambda c: c.index_db),
         "chat_db": _resolve_path("SEAGLASS_CHAT_DB", lambda c: c.chat_db),
@@ -749,7 +772,6 @@ def _app_status() -> Optional[dict]:
         return None
 
 
-@server.tool()
 def sync_index(wait: bool = False) -> dict:
     """Bring the search index up to date with messages sent since it was
     last built.
@@ -760,6 +782,8 @@ def sync_index(wait: bool = False) -> dict:
     Pass `wait=true` to block until it finishes (minutes for a large backlog);
     otherwise it returns immediately and progress can be polled with index_status.
     """
+    if _messages_only:
+        raise RuntimeError("Sync is unavailable in messages-only mode.")
     lock = _running_app_lock()
     if lock is None:
         return {
@@ -806,9 +830,15 @@ def sync_index(wait: bool = False) -> dict:
     return {"started": True, "finished": False, "detail": "Still running after 30 minutes."}
 
 
+if not _messages_only:
+    server.tool()(sync_index)
+
+
 def main() -> None:
     import asyncio
 
+    if _messages_only:
+        _live_source_path()
     asyncio.run(server.run_stdio_async())
 
 
