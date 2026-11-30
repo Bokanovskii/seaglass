@@ -335,6 +335,74 @@ asyncio.run(run())
     assert result.returncode == 0, result.stderr
 
 
+@pytest.mark.parametrize("tool", ["recent_messages", "get_conversation"])
+@pytest.mark.parametrize("bodies", [
+    pytest.param(["x" * 70_000], id="single-message"),
+    pytest.param(["x" * 1_400] * 49, id="default-page"),
+    pytest.param(['"\\\n\t\x01\U0001f30a' * 2_500], id="escaped-and-multibyte"),
+    pytest.param(["x" * 25_000], id="fits-transport-but-not-pilot-budget"),
+])
+def test_messages_only_oversize_reply_keeps_stdio_connection(tmp_path, tool, bodies):
+    normal = "normal follow-up " * 300
+    messages = [(body, START + i, False, 0) for i, body in enumerate([*bodies, normal])]
+    live = _db(tmp_path, messages)
+    args = {"since_ts": 0} if tool == "recent_messages" else {"chat_id": 1}
+    env = dict(os.environ, SEAGLASS_MCP_MODE="messages-only", SEAGLASS_CHAT_DB_SOURCE=str(live))
+
+    async def exchange():
+        proc = await asyncio.create_subprocess_exec(
+            sys.executable, "-m", "seaglass.mcp_server", env=env,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, limit=64 * 1024,
+        )
+        try:
+            async def send(method, params=None, request_id=None):
+                message = {"jsonrpc": "2.0", "method": method}
+                if params is not None:
+                    message["params"] = params
+                if request_id is not None:
+                    message["id"] = request_id
+                proc.stdin.write(json.dumps(message).encode("utf-8") + b"\n")
+                await proc.stdin.drain()
+                if request_id is not None:
+                    line = await proc.stdout.readuntil(b"\n")
+                    assert len(line) <= 64 * 1024
+                    if method == "tools/call":
+                        assert len(line) <= 24 * 1024
+                    reply = json.loads(line)
+                    assert reply["id"] == request_id
+                    return reply["result"]
+
+            await send("initialize", {
+                "protocolVersion": "2025-11-25", "capabilities": {},
+                "clientInfo": {"name": "synthetic-test", "version": "1"},
+            }, 1)
+            await send("notifications/initialized")
+            oversized = await send("tools/call", {"name": tool, "arguments": args}, 'large"\U0001f30a')
+            assert oversized["isError"] is True
+            assert "too large" in oversized["content"][0]["text"]
+            assert "smaller limit" in oversized["content"][0]["text"]
+            assert "structuredContent" not in oversized
+
+            follow_up = await send("tools/call", {"name": tool, "arguments": {**args, "limit": 1}}, 3)
+            assert not follow_up.get("isError", False)
+            payload = json.loads(follow_up["content"][0]["text"])
+            if "structuredContent" in follow_up:
+                assert follow_up["structuredContent"] == payload
+            assert [row["text"] for row in payload["messages"]] == [normal]
+            if tool == "recent_messages":
+                assert payload["has_more"] and payload["next_offset"] == 1
+        finally:
+            if proc.returncode is None:
+                proc.stdin.close()
+                try:
+                    await asyncio.wait_for(proc.wait(), timeout=3)
+                except TimeoutError:
+                    proc.kill()
+                    await proc.wait()
+
+    asyncio.run(asyncio.wait_for(exchange(), timeout=15))
+
+
 @pytest.mark.parametrize("mode, source_path, error", [
     ("messages-only", None, "requires an absolute SEAGLASS_CHAT_DB_SOURCE"),
     ("messages-only", "relative.db", "requires an absolute SEAGLASS_CHAT_DB_SOURCE"),
