@@ -12,10 +12,10 @@ from typing import Callable, Optional
 from seaglass.app.chatmeta import ChatMetadataCache
 from seaglass.app.filters import SearchFilters, apply_filters
 from seaglass.imessage.contacts import ContactIndex, ContactsUnavailableError
+from seaglass.imessage.conversation import fetch_conversation
 from seaglass.imessage.source import APPLE_EPOCH_UNIX, NS_VS_S_THRESHOLD, connect_readonly
 from seaglass.index.build import open_index_db
 from seaglass.index.embed import EmbeddingModel
-from seaglass.search.conversation import fetch_conversation
 from seaglass.search.format import format_search_result
 from seaglass.search.hydrate import (
     hydrate_recent_messages,

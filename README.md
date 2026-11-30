@@ -81,6 +81,26 @@ also reads live, including historical `around_ts` drill-downs. Explicit
 topical/semantic searches still use the app/index and its coverage diagnostics;
 only those searches need a built index and its normal sync lifecycle.
 
+### Messages-only mode
+
+Start the MCP server with an explicit, absolute path to the approved live database:
+
+```bash
+SEAGLASS_MCP_MODE=messages-only \
+SEAGLASS_CHAT_DB_SOURCE=/absolute/approved/chat.db \
+seaglass-mcp
+```
+
+`recent_messages` and `get_conversation` read that file in read-only mode.
+They use raw sender handles instead of Contacts names. Outgoing senders remain null.
+The server does not read app configuration or fall back to another database.
+
+`search_messages` returns an error in this mode. `index_status` reports
+`search_available: false` and `stale: null`. This means that search is
+disabled, not that the index is missing or stale. The server does not use a
+search index, a snapshot, or the desktop service. It does not expose `sync_index`.
+Leave `SEAGLASS_MCP_MODE` unset to keep the default behavior.
+
 ## Requirements
 
 - macOS (Apple Silicon), Full Disk Access granted to whatever runs this

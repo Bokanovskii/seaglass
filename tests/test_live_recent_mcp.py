@@ -12,6 +12,7 @@ import types
 from pathlib import Path
 
 import pytest
+from mcp.server.mcpserver.exceptions import ToolError, UnexpectedToolError
 
 import seaglass.mcp_server as mcp
 from seaglass.imessage import source
@@ -225,8 +226,9 @@ def test_mcp_dispatch_validates_types_and_returns_explicit_errors(live):
         asyncio.run(mcp.server.call_tool("recent_messages", {"limit": True}))
     with sqlite3.connect(live) as con:
         con.execute("DROP TABLE message")
-    with pytest.raises(Exception, match="Live chat.db read failed"):
+    with pytest.raises(UnexpectedToolError) as error:
         asyncio.run(mcp.server.call_tool("recent_messages", {}))
+    assert "Live chat.db read failed" in str(error.value.__cause__)
 
 
 def test_readonly_and_query_only_protect_source_and_memory(live):
@@ -252,6 +254,104 @@ def test_source_resolution_never_uses_snapshot(tmp_path, monkeypatch):
     explicit = tmp_path / "explicit.db"
     monkeypatch.setenv("SEAGLASS_CHAT_DB_SOURCE", str(explicit))
     assert mcp._live_source_path() == explicit
+
+
+def test_messages_only_mcp_uses_only_the_explicit_live_database(tmp_path):
+    live = _db(tmp_path / "live")
+    snapshot = _db(tmp_path / "snapshot", [("wrong database", START + 1, False, 0)])
+    script = r'''
+import asyncio, importlib.abc, json, os, sys
+from pathlib import Path
+from mcp.server.mcpserver.exceptions import ToolError
+
+class ForbidImports(importlib.abc.MetaPathFinder):
+    def find_spec(self, fullname, path=None, target=None):
+        banned = ("seaglass.app", "seaglass.index", "seaglass.search",
+                  "seaglass.imessage.contacts", "Contacts", "mlx")
+        if any(fullname == item or fullname.startswith(item + ".") for item in banned):
+            raise AssertionError("Unexpected import: " + fullname)
+
+sys.meta_path.insert(0, ForbidImports())
+source = Path(os.environ["SEAGLASS_CHAT_DB_SOURCE"])
+attached = []
+def audit(event, args):
+    if event == "sqlite3.connect":
+        assert args[0] == ":memory:", args
+    elif event == "socket.connect":
+        raise AssertionError("Unexpected network access")
+sys.addaudithook(audit)
+
+import seaglass.mcp_server as m
+
+connect = m.connect_readonly
+def attach(path):
+    assert path in (source, source.with_name("missing.db")), path
+    attached.append(path)
+    return connect(path)
+m.connect_readonly = attach
+
+async def run():
+    tools = {tool.name for tool in await m.server.list_tools()}
+    assert tools == {"recent_messages", "get_conversation", "search_messages", "index_status"}
+    for name, args in (
+        ("recent_messages", {"since_ts": 0}),
+        ("get_conversation", {"chat_id": 1}),
+    ):
+        result = await m.server.call_tool(name, args)
+        assert not result.is_error, result
+        read = json.loads(result.content[0].text)
+        assert read["messages"][0]["sender"] == "synthetic@example.invalid", read
+        assert read["messages"][0]["text"] == "synthetic body", read
+        if name == "recent_messages":
+            assert read["source"] == "live_chat_db", read
+    assert attached == [source, source], attached
+    for query in ("most recent messages", "synthetic topic"):
+        try:
+            await m.server.call_tool("search_messages", {"query": query})
+        except ToolError as error:
+            assert "Search is unavailable in messages-only mode" in str(error), error
+        else:
+            raise AssertionError("Search unexpectedly ran")
+    status_result = await m.server.call_tool("index_status", {})
+    assert not status_result.is_error, status_result
+    status = json.loads(status_result.content[0].text)
+    assert status["search_available"] is False and status["stale"] is None, status
+    assert attached == [source, source], attached
+    os.environ["SEAGLASS_CHAT_DB_SOURCE"] = str(source.with_name("missing.db"))
+    try:
+        await m.server.call_tool("recent_messages", {"since_ts": 0})
+    except ToolError as error:
+        assert "No fallback was used" in str(error), error
+    else:
+        raise AssertionError("Missing source did not fail")
+    assert attached == [source, source, source.with_name("missing.db")], attached
+
+asyncio.run(run())
+'''
+    env = dict(os.environ, SEAGLASS_MCP_MODE="messages-only",
+               SEAGLASS_CHAT_DB_SOURCE=str(live), SEAGLASS_CHAT_DB=str(snapshot),
+               SEAGLASS_INDEX_DB=str(tmp_path / "unused-index.db"))
+    result = subprocess.run([sys.executable, "-c", script], env=env, capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize("mode, source_path, error", [
+    ("messages-only", None, "requires an absolute SEAGLASS_CHAT_DB_SOURCE"),
+    ("messages-only", "relative.db", "requires an absolute SEAGLASS_CHAT_DB_SOURCE"),
+    ("message-only", None, "SEAGLASS_MCP_MODE must be unset or 'messages-only'"),
+])
+def test_messages_only_rejects_invalid_launch_configuration(mode, source_path, error):
+    env = dict(os.environ, SEAGLASS_MCP_MODE=mode)
+    env.pop("SEAGLASS_CHAT_DB_SOURCE", None)
+    if source_path is not None:
+        env["SEAGLASS_CHAT_DB_SOURCE"] = source_path
+    result = subprocess.run(
+        [sys.executable, "-m", "seaglass.mcp_server"],
+        env=env, input="", capture_output=True, text=True, timeout=30,
+    )
+    assert result.returncode != 0
+    assert error in result.stderr
+    assert not result.stdout
 
 
 def test_filters_only_search_date_sender_media_and_session_paging(live):
@@ -316,7 +416,9 @@ sys.addaudithook(audit)
 start = time.perf_counter()
 import seaglass.mcp_server as m
 tools = asyncio.run(m.server.list_tools())
-assert "recent_messages" in [tool.name for tool in tools]
+assert {tool.name for tool in tools} == {
+    "recent_messages", "get_conversation", "search_messages", "index_status", "sync_index",
+}
 from seaglass.imessage.contacts import ContactIndex
 ContactIndex.load = classmethod(lambda cls: ContactIndex([]))
 metadata = m.recent_messages(since_ts=0, include_text=False)
