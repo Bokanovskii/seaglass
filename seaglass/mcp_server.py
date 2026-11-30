@@ -64,12 +64,14 @@ import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Optional
+from typing import TYPE_CHECKING, Annotated, Any, Optional
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from mcp.server import MCPServer
+from mcp.server.context import CallNext, HandlerResult, ServerRequestContext
 from mcp.server.mcpserver.exceptions import ToolError
+from mcp.types import JSONRPCResponse
 from pydantic import Field
 
 from seaglass.imessage.conversation import fetch_attachment_kinds, fetch_conversation, resolve_sender
@@ -93,9 +95,43 @@ if _mode not in (None, "messages-only"):
 _messages_only = _mode == "messages-only"
 _search_disabled = "Search is unavailable in messages-only mode. Use recent_messages or get_conversation."
 
+# Leave room below the helper's 64 KiB frame limit for re-encoding and wrapping
+# the result at loopback, and keep the text copy below the broker's 32 KiB limit.
+_PILOT_REPLY_BYTES = 24 * 1024
+
+
+async def _bound_pilot_reply(ctx: ServerRequestContext[Any, Any], call_next: CallNext) -> HandlerResult:
+    result = await call_next(ctx)
+    if ctx.method != "tools/call" or ctx.params is None or ctx.request_id is None:
+        return result
+    tool = ctx.params.get("name")
+    if tool not in ("recent_messages", "get_conversation"):
+        return result
+    if not isinstance(result, dict):
+        raise RuntimeError("Expected a serialized Messages-only tool result.")
+
+    # Match stdio's serialization of the wire-ready result, including any
+    # structured copy as well as the response envelope and newline.
+    response = JSONRPCResponse(jsonrpc="2.0", id=ctx.request_id, result=result)
+    if len(response.model_dump_json(by_alias=True, exclude_unset=True).encode("utf-8")) + 1 <= _PILOT_REPLY_BYTES:
+        return result
+
+    guidance = (
+        "Use a smaller limit, a narrower time range, or include_text=false."
+        if tool == "recent_messages" else
+        "Use a smaller limit or choose a different around_ts."
+    )
+    return {
+        **{key: value for key, value in result.items() if key != "structuredContent"},
+        "isError": True,
+        "content": [{"type": "text", "text": f"Messages-only reply is too large. {guidance}"}],
+    }
+
+
 server = MCPServer(
     name="seaglass",
     version="0.1.0",
+    middleware=[_bound_pilot_reply] if _messages_only else None,
     instructions=(
         "Use recent_messages or get_conversation to read live chat.db. "
         "Search and sync are unavailable in messages-only mode."
