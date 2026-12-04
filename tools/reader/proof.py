@@ -15,6 +15,8 @@ ATTRIBUTED_BODY = (
     "AJSEAWkAhoY="
 )
 TIMESTAMP = 978307800
+NO_READ_WITNESS = b"SEAGLASS_NO_READ_V1\n"
+REQUEST_ERROR = b"Seaglass reader could not complete the request.\n"
 
 
 def require(condition, reason):
@@ -73,6 +75,87 @@ def check(checker, payload, inventory, build, *, expected=None):
         require(result.returncode != 0 and expected in result.stderr, result.stderr)
 
 
+def exercise_no_read(payload, root, build):
+    entry = payload / build.ENTRY
+    host = payload / "deps/reader_host.py"
+    original = host.read_bytes()
+    database = root / "synthetic.db"
+    require(not database.exists(), "no-read fixture must not have a database")
+
+    def invoke(**streams):
+        return subprocess.run(
+            [str(entry)], cwd=root, env={}, timeout=10,
+            **({"input": b"", "stdout": subprocess.PIPE, "stderr": subprocess.PIPE} | streams),
+        )
+
+    def expect_witness(result):
+        require((result.returncode, result.stdout, result.stderr) == (0, NO_READ_WITNESS, b""),
+                f"incorrect no-read result: {result!r}")
+
+    def expect_failure(result, reason):
+        require(result.returncode == 1 and not result.stdout and result.stderr.endswith(REQUEST_ERROR), reason)
+
+    expect_witness(invoke())
+    try:
+        # Exit even if a future caller catches exceptions from an unexpected import.
+        host.write_bytes(b"""
+import os
+import sys
+
+class NoReadTripwire:
+    blocked = {"sqlite3", "_sqlite3", "grogu_seaglass_reader", "seaglass.imessage.source"}
+
+    def find_spec(self, fullname, *args):
+        if fullname in self.blocked:
+            os._exit(97)
+
+if NoReadTripwire.blocked.intersection(sys.modules):
+    os._exit(97)
+sys.meta_path.insert(0, NoReadTripwire())
+""" + original)
+        expect_witness(invoke())
+        expect_failure(invoke(input=b"\n"), "whitespace produced the witness")
+        # An approved request must reach the tripwire, not the dry branch.
+        result = invoke(input=b'{"name":"recent_messages","arguments":{}}')
+        require(result.returncode == 97 and not result.stdout, "provider tripwire did not fire")
+
+        host.write_bytes(b"raise RuntimeError('synthetic host import failure')\n")
+        expect_failure(invoke(), "host import failure produced the witness")
+        host.write_bytes(b"def read_request():\n    return False\n")
+        expect_failure(invoke(), "unexpected host return produced the witness")
+        host.write_bytes(original + b"""
+class BrokenOutput:
+    def flush(self):
+        raise OSError("synthetic flush failure")
+
+sys.stdout = BrokenOutput()
+""")
+        expect_failure(invoke(), "Python finalization failure produced the witness")
+    finally:
+        host.write_bytes(original)
+
+    encodings = payload / build.STDLIB / "encodings"
+    disabled = encodings.with_name("encodings.disabled")
+    encodings.rename(disabled)
+    try:
+        expect_failure(invoke(), "Python initialization failure produced the witness")
+    finally:
+        disabled.rename(encodings)
+
+    with open(os.devnull, "wb") as write_only:
+        expect_failure(invoke(input=None, stdin=write_only), "stdin read error produced the witness")
+    read_end, write_end = os.pipe()
+    with os.fdopen(read_end, "rb") as reader, os.fdopen(write_end, "wb"):
+        os.set_blocking(reader.fileno(), False)
+        expect_failure(invoke(input=None, stdin=reader), "open stdin pipe produced the witness")
+    read_end, write_end = os.pipe()
+    os.close(read_end)
+    with os.fdopen(write_end, "wb") as broken_pipe:
+        result = invoke(stdout=broken_pipe)
+        require(result.returncode != 0, "witness write failure returned success")
+    require(not database.exists(), "no-read fixture created a database")
+
+
 def exercise(fixture_entry, root):
     trap = root / "hostile"
     trap.mkdir()
@@ -112,6 +195,8 @@ def exercise(fixture_entry, root):
     }, "attributed-only row did not decode, or conversation disclosed private fields")
 
     invalid = (
+        b" ",
+        b"\0",
         b'{"name":"search_messages","arguments":{}}',
         b'{"name":"recent_messages","arguments":{},"database":"/not-authorized"}',
         b'{"name":"recent_messages","name":"get_conversation","arguments":{}}',
@@ -120,7 +205,7 @@ def exercise(fixture_entry, root):
     for data in invalid:
         result = invoke(fixture_entry, data)
         require(result.returncode == 1 and not result.stdout
-                and result.stderr == b"Seaglass reader could not complete the request.\n", "invalid request accepted")
+                and result.stderr == REQUEST_ERROR, "invalid request accepted")
     result = invoke(fixture_entry, b'{"name":"recent_messages","arguments":{"include_text":true}}')
     require(result.returncode == 1 and not result.stdout, "message text was requested successfully")
     require(len(list(trap.iterdir())) == 4, "Python wrote startup or bytecode files")
@@ -145,6 +230,7 @@ def qualify(stage, work, src, env, checker, build):
     shutil.copytree(candidate, fixture_payload)
     build.compile_entry(src, fixture_payload, env, synthetic=True)
     sign(fixture_payload, build)
+    exercise_no_read(fixture_payload, proof_root, build)
     fixture(proof_root / "synthetic.db")
     before = build.manifest(fixture_payload)
     database_sha = build.digest(proof_root / "synthetic.db")
@@ -168,8 +254,13 @@ def qualify(stage, work, src, env, checker, build):
         "nativeLinkage": candidate_links,
         "adHocSignatures": signature,
         "syntheticResponses": responses,
+        "noReadWitness": {"exitCode": 0, "stdout": NO_READ_WITNESS.decode("ascii"), "stderr": ""},
         "negativeCases": ["flags", "hostile environment and working directory", "unknown tool",
                           "database override", "duplicate fields", "oversize frame", "text request",
+                          "nonempty dry input", "provider import tripwire", "host import failure",
+                          "unexpected host return", "Python initialization failure",
+                          "Python finalization failure", "stdin read failure", "open stdin pipe",
+                          "stdout write failure",
                           "modified file", "extra file"],
     }))
     print(f"{build.digest(inventory)}  {inventory.name}")

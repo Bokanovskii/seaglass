@@ -48,6 +48,7 @@ Run this command from that backend checkout:
 Use a second empty private stage. Run the same build command with `--proof-checker` and the absolute path to the pinned backend checker.
 This option makes a local ad-hoc signed copy. An ad-hoc signature identifies bytes but does not identify a publisher.
 The proof runs both tools against a generated SQLite database. The test binary uses that database instead of the owner's database.
+Before it creates the database, the proof runs the empty-input launch. It blocks SQLite and provider imports and tests startup, shutdown, and stream failures.
 Compare the two unsigned manifest and archive digests. Read `proof.json` for the synthetic responses and the signed file digests.
 
 Keep the ad-hoc copy on the build Mac. It does not qualify as a release or prove that macOS will grant access to Messages.
@@ -55,9 +56,14 @@ Give the release lead the unsigned archive and the independently reviewed digest
 
 ## Reader interface
 
-The executable accepts no launch arguments. It opens only `Library/Messages/chat.db` under the home directory of macOS user 501.
+The executable accepts no launch arguments. For a read, it opens only `Library/Messages/chat.db` under the home directory of macOS user 501.
 The caller supplies one UTF-8 JSON object on standard input and closes the stream. The reader accepts up to 16,384 bytes.
 Use `name` for `recent_messages` or `get_conversation` and `arguments` for the tool's arguments.
 The reader returns one JSON response or a fixed error without database paths or private content.
 The caller must make sure that the payload matches the reviewed inventory before launch. The reader does not authenticate its own files.
 The caller must launch the released executable with an empty environment. The local proof covers Python startup variables, not dynamic loader overrides.
+
+For a no-read launch, close standard input without writing any bytes. The executable starts and shuts down Python without resolving the database path or importing SQLite or the message provider.
+Accept the launch only when the executable exits with code `0`, standard output is exactly `SEAGLASS_NO_READ_V1\n` (one ASCII line ending in LF), and standard error is empty.
+The status and outputs do not confirm that the caller retired the launch. The caller must confirm retirement separately.
+Nonempty input uses the JSON request interface and cannot produce the no-read response.
