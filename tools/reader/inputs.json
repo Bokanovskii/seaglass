@@ -1,0 +1,41 @@
+{
+  "sourceRevision": "b56b92dc3036884e294bb6dcb608503a8557d780",
+  "backendRevision": "e3a057b34602964f2247dc73a4850904c77ac59f",
+  "toolchain": {
+    "xcode": "Xcode 26.6\nBuild version 17F113",
+    "clang": "Apple clang version 21.0.0 (clang-2100.1.1.101)",
+    "sdk": "26.5",
+    "sdkBuild": "25F70",
+    "target": "arm64-apple-macosx14.0"
+  },
+  "inputs": {
+    "Python-3.13.18.tar.xz": {
+      "url": "https://www.python.org/ftp/python/3.13.18/Python-3.13.18.tar.xz",
+      "sha256": "abb0102e6d4ae027509bcb82327d9dd85515b44a3ba8ad538cfc5e9847029f68"
+    },
+    "Python-3.13.18.tar.xz.sigstore": {
+      "url": "https://www.python.org/ftp/python/3.13.18/Python-3.13.18.tar.xz.sigstore",
+      "sha256": "cca3dcf0d3be739380ff0d0694b6ab96160d9bdbda29984bea723e548d514ca8"
+    },
+    "sqlite-amalgamation-3540100.zip": {
+      "url": "https://sqlite.org/2026/sqlite-amalgamation-3540100.zip",
+      "sha256": "0a9c8e34352dad46006aa82836d5383bff9dc6bc9ce5a60553c05aa30e6ad1f9"
+    },
+    "reader.py": {
+      "url": "https://github.com/Bokanovskii/grogu-openclaw/blob/e3a057b34602964f2247dc73a4850904c77ac59f/grogu/protected/seaglass-reader/reader.py",
+      "sha256": "07441c2b41be0853b8bd46f303bdfde9b18cfe7394cf7ae3e4dbc3bcbde0264f"
+    },
+    "pytypedstream-0.1.0-py3-none-any.whl": {
+      "url": "https://files.pythonhosted.org/packages/0d/1a/dbbbad9690c24506aec4571bc6613a5625b163b1607777109c9dabdbec07/pytypedstream-0.1.0-py3-none-any.whl",
+      "sha256": "499920d4cb8bec8fd9d9cdd4c6312765eb418c398c10371ab1c9c0051104d278"
+    },
+    "mcp-2.3.0-py3-none-any.whl": {
+      "url": "https://files.pythonhosted.org/packages/20/d7/4a2878f128df729db3ca04e71bfce26405cc2e0c9ebe19c592feeb4c61b9/mcp-2.3.0-py3-none-any.whl",
+      "sha256": "dd0c44c089d16453e8ae31a3877a0054d7a2314caaa81f5e0541b9b1734b2377"
+    },
+    "pydantic-2.12.5-py3-none-any.whl": {
+      "url": "https://files.pythonhosted.org/packages/5a/87/b70ad306ebb6f9b585f114d0ac2137d792b48be34d732d60e597c2f8465a/pydantic-2.12.5-py3-none-any.whl",
+      "sha256": "e561593fccf61e8a20fc46dfc2dfe075b8be7d0188df33f221ad1f0139180f9d"
+    }
+  }
+}

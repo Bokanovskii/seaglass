@@ -83,6 +83,9 @@ only those searches need a built index and its normal sync lifecycle.
 
 ### Messages-only mode
 
+For the separate Grogu executable that returns only metadata, see the
+[native reader build](docs/native-reader.md).
+
 Start the MCP server with an explicit, absolute path to the approved live database:
 
 ```bash
