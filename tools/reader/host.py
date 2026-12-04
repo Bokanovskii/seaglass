@@ -1,10 +1,5 @@
 import json
 import sys
-from contextlib import closing
-from pathlib import Path
-
-from grogu_seaglass_reader import read
-from seaglass.imessage.source import connect_readonly
 
 
 def _unique_fields(pairs):
@@ -16,9 +11,11 @@ def _unique_fields(pairs):
     return fields
 
 
-def read_one(database):
+def read_request():
     limit = 16_384
     data = sys.stdin.buffer.read(limit + 1)
+    if data == b"":
+        return None
     if not data or len(data) > limit:
         raise ValueError("Invalid request size.")
     request = json.loads(data.decode("utf-8"), object_pairs_hook=_unique_fields)
@@ -29,6 +26,16 @@ def read_one(database):
         or type(request["arguments"]) is not dict
     ):
         raise ValueError("Invalid reader request.")
+    return request
+
+
+def dispatch(database, request):
+    from contextlib import closing
+    from pathlib import Path
+
+    from grogu_seaglass_reader import read
+    from seaglass.imessage.source import connect_readonly
+
     with closing(connect_readonly(Path(database))) as connection:
         response = read(connection, request["name"], request["arguments"])
     sys.stdout.buffer.write(json.dumps(response, allow_nan=False, separators=(",", ":")).encode() + b"\n")

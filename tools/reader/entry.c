@@ -55,6 +55,32 @@ static int initialize(const char *entry, const char *root)
     return !PyStatus_Exception(status);
 }
 
+static int dispatch(PyObject *module, PyObject *request, const char *root)
+{
+    char database[PATH_MAX];
+#ifdef SEAGLASS_SYNTHETIC_PROOF
+    // This separately built binary never resolves the owner's home directory.
+    if (snprintf(database, sizeof(database), "%s/../synthetic.db", root) >= (int)sizeof(database))
+        return 0;
+#else
+    (void)root;
+    struct passwd *owner = getpwuid(501);
+    if (!owner || !owner->pw_dir || owner->pw_dir[0] != '/' ||
+        snprintf(database, sizeof(database), "%s/Library/Messages/chat.db", owner->pw_dir) >=
+            (int)sizeof(database))
+        return 0;
+#endif
+
+    PyObject *handler = PyObject_GetAttrString(module, "dispatch");
+    PyObject *db_path = handler ? PyUnicode_DecodeFSDefault(database) : NULL;
+    PyObject *result = db_path ? PyObject_CallFunctionObjArgs(handler, db_path, request, NULL) : NULL;
+    int ok = result == Py_None;
+    Py_XDECREF(result);
+    Py_XDECREF(db_path);
+    Py_XDECREF(handler);
+    return ok;
+}
+
 int main(int argc, char **argv)
 {
     (void)argv;
@@ -65,7 +91,7 @@ int main(int argc, char **argv)
     static char *empty_environment[] = {NULL};
     *_NSGetEnviron() = empty_environment;
 
-    char path[PATH_MAX], entry[PATH_MAX], root[PATH_MAX], database[PATH_MAX];
+    char path[PATH_MAX], entry[PATH_MAX], root[PATH_MAX];
     uint32_t size = sizeof(path);
     if (_NSGetExecutablePath(path, &size) != 0 || !realpath(path, entry))
         goto failed;
@@ -76,35 +102,27 @@ int main(int argc, char **argv)
     memcpy(root, entry, length - sizeof(suffix) + 1);
     root[length - sizeof(suffix) + 1] = '\0';
 
-#ifdef SEAGLASS_SYNTHETIC_PROOF
-    // This separately built binary never resolves the owner's home directory.
-    if (snprintf(database, sizeof(database), "%s/../synthetic.db", root) >= (int)sizeof(database))
-        goto failed;
-#else
+#ifndef SEAGLASS_SYNTHETIC_PROOF
     if (getuid() != 501 || geteuid() != 501)
-        goto failed;
-    struct passwd *owner = getpwuid(501);
-    if (!owner || !owner->pw_dir || owner->pw_dir[0] != '/' ||
-        snprintf(database, sizeof(database), "%s/Library/Messages/chat.db", owner->pw_dir) >=
-            (int)sizeof(database))
         goto failed;
 #endif
 
     if (!initialize(entry, root))
         goto failed;
     PyObject *module = PyImport_ImportModule("reader_host");
-    PyObject *read_one = module ? PyObject_GetAttrString(module, "read_one") : NULL;
-    PyObject *db_path = PyUnicode_DecodeFSDefault(database);
-    PyObject *result = read_one && db_path ? PyObject_CallOneArg(read_one, db_path) : NULL;
-    int ok = result != NULL;
-    Py_XDECREF(result);
-    Py_XDECREF(db_path);
-    Py_XDECREF(read_one);
+    PyObject *read_request = module ? PyObject_GetAttrString(module, "read_request") : NULL;
+    PyObject *request = read_request ? PyObject_CallNoArgs(read_request) : NULL;
+    int eof = request == Py_None;
+    int ok = eof || (request && PyDict_CheckExact(request) && dispatch(module, request, root));
+    Py_XDECREF(request);
+    Py_XDECREF(read_request);
     Py_XDECREF(module);
+    ok = ok && !PyErr_Occurred();
     PyErr_Clear();
-    int finalized = Py_FinalizeEx();
-    if (ok && finalized == 0)
-        return 0;
+    if (Py_FinalizeEx() == 0 && ok) {
+        if (!eof || (fputs("SEAGLASS_NO_READ_V1\n", stdout) != EOF && fflush(stdout) == 0))
+            return 0;
+    }
 
 failed:
     fputs("Seaglass reader could not complete the request.\n", stderr);
