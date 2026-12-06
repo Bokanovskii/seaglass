@@ -2,6 +2,7 @@
 
 import base64
 from contextlib import closing
+from datetime import datetime
 import json
 import os
 import shutil
@@ -177,27 +178,53 @@ def exercise(fixture_entry, root):
         require(result.returncode == 2 and not result.stdout
                 and result.stderr == b"Seaglass reader accepts no arguments.\n", f"accepted {flag}")
 
+    window = {"since": "2001-01-01T00:00:00+00:00", "until": "2001-01-02T00:00:00+00:00"}
     requests = {
-        "recent_messages": {"since_ts": TIMESTAMP, "before_ts": TIMESTAMP, "limit": 1},
+        "recent_messages": {**window, "limit": 1},
+        "recent_metadata": {**window, "include_text": False},
+        "count_messages": {**window, "handle": "synthetic-handle@example.invalid"},
+        "search_messages": {**window, "query": "ATTRIBUTED"},
         "get_conversation": {"chat_id": 7, "limit": 1},
     }
     responses = {}
-    for name, arguments in requests.items():
+    for label, arguments in requests.items():
+        name = "recent_messages" if label == "recent_metadata" else label
         result = invoke(fixture_entry, json.dumps({"name": name, "arguments": arguments}).encode())
-        require(result.returncode == 0 and not result.stderr, f"{name}: {result.stderr!r}")
-        responses[name] = json.loads(result.stdout)
-    common = {"message_id": 3, "ts": TIMESTAMP, "is_from_me": False, "sender": None, "has_attachment": False}
-    recent = responses["recent_messages"]
-    require(recent["messages"] == [{**common, "chat_id": 7}]
-            and recent["has_more"] is False and recent["next_offset"] is None, "recent_messages metadata")
+        require(result.returncode == 0 and not result.stderr, f"{label}: {result.stderr!r}")
+        responses[label] = json.loads(result.stdout)
+
+    def instant(value):
+        return datetime.fromisoformat(value).timestamp()
+
+    for label in ("recent_messages", "recent_metadata", "count_messages", "search_messages"):
+        reply = responses[label]
+        require(instant(reply["since"]) == TIMESTAMP - 600 and instant(reply["until"]) == TIMESTAMP + 85_800,
+                f"{label} window")
+    metadata = {"message_id": 3, "chat_id": 7, "ts": TIMESTAMP, "is_from_me": False,
+                "handle": "synthetic-handle@example.invalid", "has_attachment": False}
+    message = {**metadata, "text": "Synthetic attributed body"}
+    require(responses["recent_messages"]["messages"] == [message]
+            and responses["recent_messages"]["next_cursor"] is None, "recent_messages page")
+    require(responses["recent_metadata"]["messages"] == [metadata], "metadata read returned text")
+    require(responses["search_messages"]["messages"] == [message]
+            and responses["search_messages"]["next_cursor"] is None, "search_messages page")
+    count = responses["count_messages"]
+    require((count["total"], count["incoming"], count["outgoing"]) == (1, 1, 0), "count_messages totals")
+    del metadata["chat_id"]
     require(responses["get_conversation"] == {
-        "chat_id": 7, "n_messages": 1, "messages": [{**common, "text": None, "attachment_kind": None}],
-    }, "attributed-only row did not decode, or conversation disclosed private fields")
+        "chat_id": 7, "n_messages": 1,
+        "messages": [{**metadata, "text": "Synthetic attributed body", "attachment_kind": None}],
+    }, "attributed-only row did not decode in get_conversation")
 
     invalid = (
         b" ",
         b"\0",
         b'{"name":"search_messages","arguments":{}}',
+        b'{"name":"sync_index","arguments":{}}',
+        b'{"name":"recent_messages","arguments":{"day":"today","since":"2001-01-01"}}',
+        b'{"name":"recent_messages","arguments":{"cursor":"not-a-cursor"}}',
+        b'{"name":"recent_messages","arguments":{"limit":51}}',
+        b'{"name":"count_messages","arguments":{"limit":1}}',
         b'{"name":"recent_messages","arguments":{},"database":"/not-authorized"}',
         b'{"name":"recent_messages","name":"get_conversation","arguments":{}}',
         b'[' + b' ' * 16_384 + b']',
@@ -206,8 +233,6 @@ def exercise(fixture_entry, root):
         result = invoke(fixture_entry, data)
         require(result.returncode == 1 and not result.stdout
                 and result.stderr == REQUEST_ERROR, "invalid request accepted")
-    result = invoke(fixture_entry, b'{"name":"recent_messages","arguments":{"include_text":true}}')
-    require(result.returncode == 1 and not result.stdout, "message text was requested successfully")
     require(len(list(trap.iterdir())) == 4, "Python wrote startup or bytecode files")
     return responses
 
