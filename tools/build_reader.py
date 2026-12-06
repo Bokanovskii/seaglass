@@ -50,6 +50,7 @@ SEAGLASS_FILES = (
     "seaglass/imessage/attributedbody.py",
     "seaglass/imessage/conversation.py",
     "seaglass/imessage/source.py",
+    "seaglass/imessage/window.py",
     "seaglass/mcp_server.py",
 )
 
