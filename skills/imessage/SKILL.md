@@ -19,6 +19,12 @@ the calling harness.
    already returned by `search_messages`.
 4. Cite returned message ids when summarizing or drawing conclusions.
 
+For a time period ("today", "yesterday", a date or a range), use the live
+tools instead of search. `count_messages` returns exact totals by direction,
+and by contact with `handle`. `recent_messages` lists the messages; follow
+`next_cursor` with the same window and filters until it is null when you need
+all of them.
+
 Search is ranked recall, not exhaustive enumeration or an exact counting
 interface. Say so when the request asks for every occurrence or a total.
 

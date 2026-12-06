@@ -340,49 +340,61 @@ def _timestamp(name: str, value: float) -> None:
         raise ValueError(f"{name} must be finite Unix seconds")
 
 
+_Day = Annotated[Optional[str], Field(strict=True, max_length=10)]
+_Instant = Annotated[Optional[str], Field(strict=True, max_length=40)]
+_ChatId = Annotated[Optional[int], Field(strict=True)]
+_Handle = Annotated[Optional[str], Field(strict=True, min_length=1, max_length=256)]
+
+
+def _window(day, since, until):
+    from seaglass.imessage.window import resolve_window
+
+    return resolve_window(day=day, since=since, until=until)
+
+
 @server.tool()
 def recent_messages(
-    since_ts: Annotated[Optional[float], Field(strict=True, allow_inf_nan=False)] = None,
-    before_ts: Annotated[Optional[float], Field(strict=True, allow_inf_nan=False)] = None,
+    day: _Day = None,
+    since: _Instant = None,
+    until: _Instant = None,
+    chat_id: _ChatId = None,
+    handle: _Handle = None,
     limit: Annotated[int, Field(strict=True, ge=1, le=100)] = 50,
-    offset: Annotated[int, Field(strict=True, ge=0)] = 0,
-    chat_id: Annotated[Optional[int], Field(strict=True)] = None,
+    cursor: Annotated[Optional[str], Field(strict=True, max_length=48)] = None,
     include_text: Annotated[bool, Field(strict=True)] = True,
 ) -> dict:
-    """Read recent iMessages directly from live chat.db, never the search index.
+    """Read iMessages from live chat.db, newest first, never the search index.
 
-    Null bounds mean the last 24 hours through now. Bounds are inclusive.
-    Reuse returned since_ts/before_ts with next_offset for stable time-window
-    paging. include_text=false omits bodies and never decodes attributedBody.
-    Missing Full Disk Access, schema problems and decoding errors fail loudly;
-    no sync, model loading or stale snapshot fallback is attempted.
+    `day` is today, yesterday or YYYY-MM-DD and covers that local calendar
+    day. Otherwise `since` and `until` are ISO 8601 dates or date-times in
+    local time unless they carry an offset; `since` is inclusive, `until`
+    is exclusive, and a date-only `until` includes that day. With no window
+    the last 24 hours are read. `handle` keeps messages from that contact
+    and your messages to chats that include it. Pass the same window and
+    filters with `next_cursor` for the next page; null means the last page.
+    include_text=false omits bodies and never decodes attributedBody.
     """
-    _bounded_int("limit", limit, 1, 100)
-    _bounded_int("offset", offset, 0)
-    if chat_id is not None and type(chat_id) is not int:
-        raise ValueError("chat_id must be an integer or null")
+    from seaglass.imessage.window import parse_cursor, read_page, validate_filters
+
     if type(include_text) is not bool:
         raise ValueError("include_text must be a boolean")
-    observed_at = time.time()
-    since = observed_at - 86400 if since_ts is None else since_ts
-    before = observed_at if before_ts is None else before_ts
-    _timestamp("since_ts", since)
-    _timestamp("before_ts", before)
-    if since > before:
-        raise ValueError("since_ts must not be after before_ts")
+    _bounded_int("limit", limit, 1, 100)
+    validate_filters(chat_id, handle)
+    if cursor is not None:
+        parse_cursor(cursor)
+    window = _window(day, since, until)
     with _live_chat() as con:
         newest = newest_message_ts(con)
-        rows, _ = read_recent_messages(
-            con, since_ts=since, before_ts=before, limit=limit + 1,
-            offset=offset, chat_id=chat_id, include_text=include_text,
+        rows, next_cursor = read_page(
+            con, window, limit=limit, cursor=cursor, chat_id=chat_id, handle=handle,
+            include_text=include_text,
         )
-    has_more = len(rows) > limit
     contact_index = None if _messages_only else _get_contact_index()
     messages = []
-    for row in rows[:limit]:
+    for row in rows:
         message = {
             "message_id": row.rowid, "chat_id": row.chat_id, "ts": row.ts,
-            "is_from_me": row.is_from_me,
+            "is_from_me": row.is_from_me, "handle": row.handle,
             "sender": resolve_sender(row.is_from_me, row.handle, contact_index),
             "has_attachment": row.has_attachment,
         }
@@ -390,12 +402,39 @@ def recent_messages(
             message["text"] = row.text
         messages.append(message)
     return {
-        "source": "live_chat_db", "observed_at_ts": observed_at,
-        "newest_source_ts": newest, "since_ts": since, "before_ts": before,
-        "limit": limit, "offset": offset, "has_more": has_more,
-        "next_offset": offset + len(messages) if has_more else None,
-        "messages": messages,
+        "source": "live_chat_db", "newest_source_ts": newest,
+        "since": window.since, "until": window.until, "limit": limit,
+        "next_cursor": next_cursor, "messages": messages,
     }
+
+
+@server.tool()
+def count_messages(
+    day: _Day = None,
+    since: _Instant = None,
+    until: _Instant = None,
+    chat_id: _ChatId = None,
+    handle: _Handle = None,
+) -> dict:
+    """Count live iMessages in a window by direction.
+
+    Takes the same window and filters as recent_messages. With `handle`, the
+    counts are your messages with that contact: incoming from it and outgoing
+    to chats that include it. Reactions and empty system rows are excluded.
+    """
+    from seaglass.imessage.window import count, validate_filters
+
+    validate_filters(chat_id, handle)
+    window = _window(day, since, until)
+    with _live_chat() as con:
+        totals = count(con, window, chat_id=chat_id, handle=handle)
+    result = {"source": "live_chat_db", "since": window.since, "until": window.until, **totals}
+    if chat_id is not None:
+        result["chat_id"] = chat_id
+    if handle is not None:
+        contact_index = None if _messages_only else _get_contact_index()
+        result["contact"] = {"handle": handle, "name": resolve_sender(False, handle, contact_index)}
+    return result
 
 
 # Separate from _init_lock: this serializes actual MLX inference calls
@@ -413,6 +452,9 @@ def search_messages(
     max_sessions: int = 8,
     redact: bool = False,
     offset: int = 0,
+    day: _Day = None,
+    since: _Instant = None,
+    until: _Instant = None,
 ) -> dict:
     """Search the user's iMessage history by topic or content and return
     ranked, hydrated conversation sessions with message_id citations.
@@ -433,12 +475,20 @@ def search_messages(
     orders whole days, and one page of them holds fewer messages than a
     caller often wants. `has_more` and `next_offset` in the result say
     whether paging is worth it and where to resume.
+
+    `day`, `since` and `until` bound the search like recent_messages and
+    replace any dates parsed from `query`.
     """
     if _messages_only:
         raise ToolError(_search_disabled)
+    dates = None
+    if day is not None or since is not None or until is not None:
+        window = _window(day, since, until)
+        # Session searches use inclusive bounds; stop just before `until`.
+        dates = {"date_from": window.since_ts, "date_to": window.until_ts - 1e-6}
     with _pipeline_lock:
         return _search_messages_impl(
-            query, max_sessions=max_sessions, redact=redact, offset=offset
+            query, max_sessions=max_sessions, redact=redact, offset=offset, dates=dates
         )
 
 
@@ -494,7 +544,7 @@ def _running_app_lock() -> Optional[dict]:
 
 
 def _search_via_running_app(
-    query: str, *, max_sessions: int, redact: bool, offset: int = 0
+    query: str, *, max_sessions: int, redact: bool, offset: int = 0, dates: Optional[dict] = None
 ) -> Optional[dict]:
     """Answer from the already-running desktop app, if there is one.
 
@@ -542,7 +592,7 @@ def _search_via_running_app(
             "/api/search",
             {
                 "query": query,
-                "filters": {},
+                "filters": dates or {},
                 "options": {
                     "max_sessions": max_sessions,
                     "redact": redact,
@@ -560,17 +610,23 @@ def _search_via_running_app(
 
 
 def _search_messages_impl(
-    query: str, *, max_sessions: int, redact: bool, offset: int = 0
+    query: str, *, max_sessions: int, redact: bool, offset: int = 0, dates: Optional[dict] = None
 ) -> dict:
     t0 = time.time()
+    from dataclasses import replace
+
     from seaglass.search.parse import parse_query
 
-    parsed = parse_query(query)
+    def parse(**kwargs):
+        parsed = parse_query(query, **kwargs)
+        return replace(parsed, **dates) if dates else parsed
+
+    parsed = parse()
     contact_index = None
     if parsed.semantic.strip():
         contact_index = _get_contact_index()
         if contact_index is not None:
-            parsed = parse_query(query, contact_index=contact_index)
+            parsed = parse(contact_index=contact_index)
     if not parsed.semantic.strip():
         contact_index = _get_contact_index()
         return _search_live_recent(
@@ -579,7 +635,7 @@ def _search_messages_impl(
         )
 
     payload = _search_via_running_app(
-        query, max_sessions=max_sessions, redact=redact, offset=offset
+        query, max_sessions=max_sessions, redact=redact, offset=offset, dates=dates
     )
     if payload is not None:
         return _strip_ui_fields(payload)
@@ -592,7 +648,7 @@ def _search_messages_impl(
 
         payload = _get_engine().search(
             query,
-            SearchFilters(),
+            SearchFilters(**(dates or {})),
             SearchOptions(max_sessions=max_sessions, redact=redact, offset=offset),
         )
         return _strip_ui_fields(payload)
@@ -606,7 +662,7 @@ def _search_messages_impl(
 
     index_con = _get_index_con()
     contact_index = _get_contact_index()
-    parsed = parse_query(query, contact_index=contact_index)
+    parsed = parse(contact_index=contact_index)
     model = _get_embedding_model()
     fused = retrieve(index_con, parsed, model, chat_con=chat_con, fused_top_k=50)
 

@@ -22,7 +22,7 @@ def read_request():
     if (
         type(request) is not dict
         or request.keys() != {"name", "arguments"}
-        or request["name"] not in ("recent_messages", "get_conversation")
+        or request["name"] not in ("recent_messages", "count_messages", "search_messages", "get_conversation")
         or type(request["arguments"]) is not dict
     ):
         raise ValueError("Invalid reader request.")

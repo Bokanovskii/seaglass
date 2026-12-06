@@ -37,29 +37,39 @@ Use `recent_messages` (projected as `seaglass__recent_messages` by OpenClaw)
 for current messages, without building or syncing the index:
 
 ```json
-{"since_ts": null, "before_ts": null, "limit": 50, "offset": 0, "chat_id": null, "include_text": true}
+{"day": null, "since": null, "until": null, "chat_id": null, "handle": null,
+ "limit": 50, "cursor": null, "include_text": true}
 ```
 
-`since_ts` and `before_ts` are inclusive Unix-seconds bounds. Null defaults
-mean the last 24 hours through the observation time. `limit` is 1–100 and
-`offset` is a nonnegative page offset; `chat_id` optionally narrows to one chat.
+Times use the local time zone of the process that reads chat.db.
+`day` is `today`, `yesterday` or `YYYY-MM-DD` and covers that whole calendar
+day. Otherwise `since` and `until` are ISO 8601 dates or date-times. A value
+without an offset is local time. `since` is inclusive and `until` is exclusive;
+a date-only `until` includes that day. With no window, the tool reads the last
+24 hours. `day` cannot be combined with `since` or `until`.
+`limit` is 1–100. `chat_id` narrows to one chat. `handle` keeps messages from
+that phone number or email, plus your messages to chats that include it.
 Set `include_text=false` for freshness/setup checks: the `text` key is omitted
 and attributed bodies are not decoded. Attachment bytes/files are never loaded.
 
-The response contains `source: "live_chat_db"`, `observed_at_ts`,
-`newest_source_ts` (global live newest timestamp, independent of filters or
-index coverage), resolved `since_ts`/`before_ts`, `limit`, `offset`, `has_more`,
-`next_offset` (null on the last page), and `messages`. Each message has
-`message_id`, `chat_id`, `ts`, `is_from_me`, contact-resolved `sender`,
-`has_attachment`, and, when requested, resolved `text` or null for attachments.
+The response contains `source: "live_chat_db"`, `newest_source_ts` (global live
+newest timestamp, independent of filters or index coverage), the resolved
+`since` and `until` with their UTC offsets, `limit`, `next_cursor`, and
+`messages`. Each message has `message_id`, `chat_id`, `ts`, `is_from_me`, raw
+`handle` (null for outgoing), contact-resolved `sender`, `has_attachment`, and,
+when requested, resolved `text` or null for attachments.
 `sender` is the contact display name when available, the raw handle for an
-unknown sender, or null for outgoing messages. Contact resolution also applies
-to metadata-only reads and cold `get_conversation` calls. Unavailable Contacts
-access logs a warning and leaves raw handles rather than guessing names.
-Rows are newest first with descending message/chat ID tie-breakers. Reuse
-the returned time bounds with `next_offset` to page the same window. Bounds
-freeze time, not database membership: late iCloud backfill within that window
-can still shift offset pages.
+unknown sender, or null for outgoing messages. Unavailable Contacts access logs
+a warning and leaves raw handles rather than guessing names.
+Rows are newest first by timestamp, then message ID. A message joined to
+several chats appears once, under its lowest chat ID or the requested chat.
+To read the next page, send the same window and filters with `next_cursor`.
+A null `next_cursor` means the last page. The cursor is a position, not a
+snapshot: a message added, edited or backfilled between pages can move.
+
+`count_messages` takes the same `day`, `since`, `until`, `chat_id` and `handle`
+arguments and returns `total`, `incoming` and `outgoing` for the window. With
+`handle`, it also returns `contact` with the handle and its resolved name.
 
 The live source is resolved from `SEAGLASS_CHAT_DB_SOURCE`, then the app's
 `chat_db_source`, then `~/Library/Messages/chat.db`. Connections use `mode=ro`
@@ -72,8 +82,9 @@ not prove the Gateway's child has permission.
 
 `search_messages` preserves its session-shaped response but routes empty,
 recency-only and filters-only queries directly to this live path before
-consulting the desktop app or opening the index/models. Its `offset` remains
-a **session** offset, unlike `recent_messages`' message offset. The result
+consulting the desktop app or opening the index/models. It also takes `day`,
+`since` and `until`, which replace any dates parsed from the query. Its
+`offset` remains a **session** offset, unlike `recent_messages`' cursor. The result
 reports `served_from: "live_chat_db"` and the live newest timestamp; index
 coverage fields are null because the index was deliberately not inspected.
 Live reads load Contacts for sender names, but not search models. `get_conversation`
@@ -83,7 +94,7 @@ only those searches need a built index and its normal sync lifecycle.
 
 ### Messages-only mode
 
-For the separate Grogu executable that returns only metadata, see the
+For the separate Grogu executable, see the
 [native reader build](docs/native-reader.md).
 
 Start the MCP server with an explicit, absolute path to the approved live database:
@@ -94,7 +105,7 @@ SEAGLASS_CHAT_DB_SOURCE=/absolute/approved/chat.db \
 seaglass-mcp
 ```
 
-`recent_messages` and `get_conversation` read that file in read-only mode.
+`recent_messages`, `count_messages` and `get_conversation` read that file in read-only mode.
 They use raw sender handles instead of Contacts names. Outgoing senders remain null.
 The server does not read app configuration or fall back to another database.
 

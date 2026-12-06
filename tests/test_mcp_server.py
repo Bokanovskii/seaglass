@@ -323,7 +323,7 @@ def test_search_messages_forwards_offset_to_the_running_app(monkeypatch):
     page is page one and the caller loops on the same messages."""
     seen = {}
 
-    def fake(query, *, max_sessions, redact, offset=0):
+    def fake(query, *, max_sessions, redact, offset=0, dates=None):
         seen.update(query=query, max_sessions=max_sessions, offset=offset)
         return {"sessions": [], "has_more": False}
 
@@ -337,7 +337,7 @@ def test_search_messages_forwards_offset_to_the_running_app(monkeypatch):
 def test_search_messages_offset_defaults_to_the_first_page(monkeypatch):
     seen = {}
 
-    def fake(query, *, max_sessions, redact, offset=0):
+    def fake(query, *, max_sessions, redact, offset=0, dates=None):
         seen["offset"] = offset
         return {"sessions": [], "has_more": False}
 
