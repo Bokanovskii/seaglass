@@ -1,6 +1,6 @@
 # Build the native Seaglass reader
 
-The reader is a separate executable for the Grogu personal reader. It returns message metadata, not message text or sender handles.
+The reader is a separate executable for the owner's personal assistant. It returns message text, sender handles, and message counts to the owner's chosen assistant.
 The build produces an unsigned archive for the release lead. It does not install anything or request Full Disk Access.
 
 ## Prepare the offline inputs
@@ -58,7 +58,9 @@ Give the release lead the unsigned archive and the independently reviewed digest
 
 The executable accepts no launch arguments. For a read, it opens only `Library/Messages/chat.db` under the home directory of macOS user 501.
 The caller supplies one UTF-8 JSON object on standard input and closes the stream. The reader accepts up to 16,384 bytes.
-Use `name` for `recent_messages` or `get_conversation` and `arguments` for the tool's arguments.
+Use `name` for `recent_messages`, `count_messages`, `search_messages`, or `get_conversation`, and `arguments` for the tool's arguments.
+The first three accept a time window: `day` (a calendar day in local time), or `since` and `until`. The window defaults to the last 24 hours.
+To read the next page, pass the reply's `next_cursor` back as `cursor` with the same window. Pages are not a snapshot: an edit between pages can move a message.
 The reader returns one JSON response or a fixed error without database paths or private content.
 The caller must make sure that the payload matches the reviewed inventory before launch. The reader does not authenticate its own files.
 The caller must launch the released executable with an empty environment. The local proof covers Python startup variables, not dynamic loader overrides.

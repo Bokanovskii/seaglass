@@ -23,8 +23,8 @@ import zipfile
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
 IDENTIFIER = "ai.grogu.seaglass-reader"
-SOURCE = "b56b92dc3036884e294bb6dcb608503a8557d780"
-BACKEND = "e3a057b34602964f2247dc73a4850904c77ac59f"
+SOURCE = "ce4d6c4ea972239744508a0c89d4a91f403109c2"
+BACKEND = "2380d4f5dda4f4be0b6853dfa1da23152daa60bf"
 PYTHON = "3.13"
 PYTHON_SOURCE = f"Python-{PYTHON}.18"
 STDLIB = f"lib/python{PYTHON}"
@@ -50,6 +50,7 @@ SEAGLASS_FILES = (
     "seaglass/imessage/attributedbody.py",
     "seaglass/imessage/conversation.py",
     "seaglass/imessage/source.py",
+    "seaglass/imessage/window.py",
     "seaglass/mcp_server.py",
 )
 
