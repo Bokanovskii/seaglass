@@ -77,7 +77,7 @@ def test_cold_live_reads_resolve_sender_names(live, monkeypatch, reader, contact
         result = mcp.search_messages("most recent messages")
         result["messages"] = [message for session in result["sessions"] for message in session["messages"]]
     else:
-        result = mcp.recent_messages(since_ts=0, include_text=reader != "metadata")
+        result = mcp.recent_messages(since="2001-01-01", include_text=reader != "metadata")
     messages = {message["message_id"]: message for message in result["messages"]}
     assert messages[1]["sender"] == ("Zorina" if contacts_available else "synthetic@example.invalid")
     assert messages[2]["sender"] == "unknown@example.invalid"
@@ -102,7 +102,7 @@ def test_stale_snapshot_and_real_wal_commit(live, tmp_path, monkeypatch):
         writer.execute("INSERT INTO chat_message_join VALUES (1,2)")
         writer.commit()
         assert Path(str(live) + "-wal").stat().st_size > 0
-        result = mcp.recent_messages(since_ts=0)
+        result = mcp.recent_messages(since="2001-01-01")
         assert result["source"] == "live_chat_db"
         assert result["newest_source_ts"] == apple_to_unix(START + 100)
         assert [row["message_id"] for row in result["messages"]] == [2, 1]
@@ -112,9 +112,15 @@ def test_stale_snapshot_and_real_wal_commit(live, tmp_path, monkeypatch):
         writer.close()
 
 
-def test_backfill_mixed_units_inclusive_bounds_and_frozen_paging(live):
+def _iso(apple_seconds):
+    from datetime import datetime, timezone
+
+    return datetime.fromtimestamp(apple_to_unix(apple_seconds), timezone.utc).isoformat()
+
+
+def test_mixed_units_exclusive_until_dedup_and_cursor_paging(live):
     with sqlite3.connect(live) as con:
-        for rowid, date in [(2, (START + 200) * 10**9), (3, START + 200), (99, START - 100)]:
+        for rowid, date in [(2, (START + 200) * 10**9), (3, START + 200), (4, START + 300), (99, START - 100)]:
             con.execute(
                 "INSERT INTO message (ROWID,text,date,is_from_me,associated_message_type) "
                 "VALUES (?,'synthetic',?,1,0)", (rowid, date),
@@ -122,15 +128,20 @@ def test_backfill_mixed_units_inclusive_bounds_and_frozen_paging(live):
             con.execute("INSERT INTO chat_message_join VALUES (1,?)", (rowid,))
         con.execute("INSERT INTO chat VALUES (2,45)")
         con.execute("INSERT INTO chat_message_join VALUES (2,3)")
-    page = mcp.recent_messages(since_ts=apple_to_unix(START), before_ts=apple_to_unix(START + 200), limit=2)
-    assert [(m["message_id"], m["chat_id"]) for m in page["messages"]] == [(3, 2), (3, 1)]
-    assert page["has_more"] is True
-    rest = mcp.recent_messages(since_ts=page["since_ts"], before_ts=page["before_ts"],
-                               limit=2, offset=page["next_offset"])
-    assert [m["message_id"] for m in rest["messages"]] == [2, 1]
-    assert rest["has_more"] is False and rest["next_offset"] is None
-    scoped = mcp.recent_messages(since_ts=0, chat_id=2)
+    window = {"since": _iso(START), "until": _iso(START + 300)}
+    page = mcp.recent_messages(**window, limit=2)
+    # Message 3 is in two chats but is listed once, under its lowest chat.
+    assert [(m["message_id"], m["chat_id"]) for m in page["messages"]] == [(3, 1), (2, 1)]
+    assert page["next_cursor"] is not None
+    rest = mcp.recent_messages(**window, limit=2, cursor=page["next_cursor"])
+    assert [m["message_id"] for m in rest["messages"]] == [1]
+    assert rest["next_cursor"] is None
+    scoped = mcp.recent_messages(since="2001-01-01", chat_id=2)
     assert [(m["message_id"], m["chat_id"]) for m in scoped["messages"]] == [(3, 2)]
+    assert mcp.count_messages(**window) == {
+        "source": "live_chat_db", "since": page["since"], "until": page["until"],
+        "total": 3, "incoming": 1, "outgoing": 2,
+    }
 
 
 def test_attributed_attachment_system_and_reaction_rows(live, monkeypatch):
@@ -146,26 +157,26 @@ def test_attributed_attachment_system_and_reaction_rows(live, monkeypatch):
         con.execute("INSERT INTO message_attachment_join VALUES (2,1)")
         con.execute("UPDATE message SET text='synthetic reaction' WHERE ROWID=3")
     monkeypatch.setattr(source, "decode_attributed_body", lambda blob: "synthetic decoded body")
-    rows = mcp.recent_messages(since_ts=0)["messages"]
+    rows = mcp.recent_messages(since="2001-01-01")["messages"]
     assert [m["message_id"] for m in rows] == [2, 1]
     assert rows[0]["text"] is None and rows[0]["has_attachment"] is True
     assert rows[1]["text"] == "synthetic decoded body"
     # Source freshness includes rows without text, even excluded system rows.
-    assert mcp.recent_messages(since_ts=0)["newest_source_ts"] == apple_to_unix(START + 4)
+    assert mcp.recent_messages(since="2001-01-01")["newest_source_ts"] == apple_to_unix(START + 4)
 
     def forbidden(blob):
         pytest.fail("metadata-only read decoded a body")
 
     monkeypatch.setattr(source, "decode_attributed_body", forbidden)
-    metadata = mcp.recent_messages(since_ts=0, include_text=False)
+    metadata = mcp.recent_messages(since="2001-01-01", include_text=False)
     assert all("text" not in row for row in metadata["messages"])
 
 
 @pytest.mark.parametrize("kwargs", [
-    {"limit": 0}, {"limit": 101}, {"limit": True}, {"offset": -1},
-    {"offset": 1.5}, {"since_ts": float("nan")}, {"before_ts": float("inf")},
-    {"since_ts": 2, "before_ts": 1}, {"since_ts": True},
-    {"include_text": "false"}, {"chat_id": "1"},
+    {"limit": 0}, {"limit": 101}, {"limit": True}, {"cursor": "nope"},
+    {"since": "not a date"}, {"day": "2024-02-30"}, {"day": "today", "since": "2024-01-01"},
+    {"since": "2024-01-02", "until": "2024-01-01"}, {"include_text": "false"},
+    {"chat_id": "1"}, {"handle": ""},
 ])
 def test_invalid_arguments_never_open_source(monkeypatch, kwargs):
     monkeypatch.setattr(mcp, "_live_source_path", lambda: pytest.fail("opened invalid request"))
@@ -174,14 +185,12 @@ def test_invalid_arguments_never_open_source(monkeypatch, kwargs):
 
 
 def test_empty_source_and_empty_window_are_distinct(live):
-    assert mcp.recent_messages(since_ts=apple_to_unix(START + 1))["messages"] == []
-    assert mcp.recent_messages(since_ts=apple_to_unix(START + 1))["newest_source_ts"] is not None
+    later = mcp.recent_messages(since=_iso(START + 1))
+    assert later["messages"] == [] and later["newest_source_ts"] is not None
     with sqlite3.connect(live) as con:
         con.execute("DELETE FROM message")
     empty = mcp.recent_messages()
     assert empty["newest_source_ts"] is None and empty["messages"] == []
-    assert empty["since_ts"] == empty["observed_at_ts"] - 86400
-    assert empty["before_ts"] == empty["observed_at_ts"]
 
 
 def test_errors_are_explicit_and_never_fall_back(live, monkeypatch):
@@ -189,7 +198,7 @@ def test_errors_are_explicit_and_never_fall_back(live, monkeypatch):
         con.execute("UPDATE message SET text=NULL, attributedBody=X'0102'")
     monkeypatch.setattr(source, "decode_attributed_body", lambda blob: None)
     with pytest.raises(RuntimeError, match="decoding failed"):
-        mcp.recent_messages(since_ts=0)
+        mcp.recent_messages(since="2001-01-01")
     with sqlite3.connect(live) as con:
         con.execute("ALTER TABLE message RENAME COLUMN date TO changed")
     with pytest.raises(RuntimeError, match="SchemaDriftError"):
@@ -220,7 +229,7 @@ def test_freshness_diagnostics_do_not_initialize_the_engine(live, monkeypatch):
 
 
 def test_mcp_dispatch_validates_types_and_returns_explicit_errors(live):
-    success = asyncio.run(mcp.server.call_tool("recent_messages", {"since_ts": 0, "include_text": False}))
+    success = asyncio.run(mcp.server.call_tool("recent_messages", {"since": "2001-01-01", "include_text": False}))
     assert not success.is_error
     with pytest.raises(Exception, match="limit|integer"):
         asyncio.run(mcp.server.call_tool("recent_messages", {"limit": True}))
@@ -292,9 +301,9 @@ m.connect_readonly = attach
 
 async def run():
     tools = {tool.name for tool in await m.server.list_tools()}
-    assert tools == {"recent_messages", "get_conversation", "search_messages", "index_status"}
+    assert tools == {"recent_messages", "count_messages", "get_conversation", "search_messages", "index_status"}
     for name, args in (
-        ("recent_messages", {"since_ts": 0}),
+        ("recent_messages", {"since": "2001-01-01"}),
         ("get_conversation", {"chat_id": 1}),
     ):
         result = await m.server.call_tool(name, args)
@@ -319,7 +328,7 @@ async def run():
     assert attached == [source, source], attached
     os.environ["SEAGLASS_CHAT_DB_SOURCE"] = str(source.with_name("missing.db"))
     try:
-        await m.server.call_tool("recent_messages", {"since_ts": 0})
+        await m.server.call_tool("recent_messages", {"since": "2001-01-01"})
     except ToolError as error:
         assert "No fallback was used" in str(error), error
     else:
@@ -346,7 +355,7 @@ def test_messages_only_oversize_reply_keeps_stdio_connection(tmp_path, tool, bod
     normal = "normal follow-up " * 300
     messages = [(body, START + i, False, 0) for i, body in enumerate([*bodies, normal])]
     live = _db(tmp_path, messages)
-    args = {"since_ts": 0} if tool == "recent_messages" else {"chat_id": 1}
+    args = {"since": "2001-01-01"} if tool == "recent_messages" else {"chat_id": 1}
     env = dict(os.environ, SEAGLASS_MCP_MODE="messages-only", SEAGLASS_CHAT_DB_SOURCE=str(live))
 
     async def exchange():
@@ -390,7 +399,7 @@ def test_messages_only_oversize_reply_keeps_stdio_connection(tmp_path, tool, bod
                 assert follow_up["structuredContent"] == payload
             assert [row["text"] for row in payload["messages"]] == [normal]
             if tool == "recent_messages":
-                assert payload["has_more"] and payload["next_offset"] == 1
+                assert payload["next_cursor"]
         finally:
             if proc.returncode is None:
                 proc.stdin.close()
@@ -485,11 +494,11 @@ start = time.perf_counter()
 import seaglass.mcp_server as m
 tools = asyncio.run(m.server.list_tools())
 assert {tool.name for tool in tools} == {
-    "recent_messages", "get_conversation", "search_messages", "index_status", "sync_index",
+    "recent_messages", "count_messages", "get_conversation", "search_messages", "index_status", "sync_index",
 }
 from seaglass.imessage.contacts import ContactIndex
 ContactIndex.load = classmethod(lambda cls: ContactIndex([]))
-metadata = m.recent_messages(since_ts=0, include_text=False)
+metadata = m.recent_messages(since="2001-01-01", include_text=False)
 assert metadata["messages"] and "text" not in metadata["messages"][0]
 assert m.search_messages("most recent messages")["n_results"] == 1
 assert m.get_conversation(1)["n_messages"] == 1
@@ -510,5 +519,20 @@ print(json.dumps({"elapsed_s": round(time.perf_counter()-start, 3),
 def test_registered_schema_exposes_contract_bounds():
     tools = asyncio.run(mcp.server.list_tools())
     schema = next(tool.input_schema for tool in tools if tool.name == "recent_messages")
-    assert set(schema["properties"]) == {"since_ts", "before_ts", "limit", "offset", "chat_id", "include_text"}
+    assert set(schema["properties"]) == {"day", "since", "until", "chat_id", "handle", "limit", "cursor", "include_text"}
     assert schema["properties"]["limit"]["maximum"] == 100
+
+
+def test_search_window_replaces_parsed_dates(live):
+    with sqlite3.connect(live) as con:
+        con.execute(
+            "INSERT INTO message (ROWID,text,date,is_from_me,handle_id,associated_message_type) "
+            "VALUES (2,'later synthetic',?,1,1,0)", (START + 2 * 86400,),
+        )
+        con.execute("INSERT INTO chat_message_join VALUES (1,2)")
+    result = mcp.search_messages("most recent messages", since=_iso(START), until=_iso(START + 86400))
+    ids = [m["message_id"] for session in result["sessions"] for m in session["messages"]]
+    assert ids == [1]
+    assert result["effective_filters"]["date_from"] == apple_to_unix(START)
+    with pytest.raises(ValueError):
+        mcp.search_messages("most recent messages", day="today", since=_iso(START))
