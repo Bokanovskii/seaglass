@@ -145,7 +145,7 @@ def test_metadata_reads_never_decode_bodies(con, monkeypatch):
     assert all(row.text is None for row in rows)
 
 
-@pytest.mark.parametrize("cursor", ["", "1", "a:1", "1:-1", "1:2:3"])
+@pytest.mark.parametrize("cursor", ["", "1", "a:1", "1:-1", "1:2:3", "9999999999999999999:1", "1:9223372036854775808"])
 def test_invalid_cursor(con, cursor):
     with pytest.raises(ValueError, match="cursor"):
         read_page(con, _all(), limit=1, cursor=cursor)

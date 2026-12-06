@@ -24,6 +24,7 @@ _ATTACHMENT = "EXISTS (SELECT 1 FROM im.message_attachment_join maj WHERE maj.me
 _APPLE_EPOCH = datetime(2001, 1, 1, tzinfo=timezone.utc)
 _CURSOR = re.compile(r"(-?[0-9]{1,19}):([0-9]{1,19})")
 _DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+_INT64 = 1 << 63
 MAX_HANDLE = 256
 MAX_CONTAINS = 256
 
@@ -115,9 +116,10 @@ def _key(value: datetime) -> int:
 
 def parse_cursor(value: object) -> tuple[int, int]:
     match = _CURSOR.fullmatch(value) if type(value) is str else None
-    if not match:
+    key, rowid = (int(match[1]), int(match[2])) if match else (None, None)
+    if key is None or not -_INT64 <= key < _INT64 or not rowid < _INT64:
         raise ValueError("cursor must be a next_cursor value from an earlier page")
-    return int(match[1]), int(match[2])
+    return key, rowid
 
 
 def validate_filters(chat_id: object, handle: object) -> None:
