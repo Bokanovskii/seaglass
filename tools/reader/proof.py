@@ -201,7 +201,8 @@ def exercise(fixture_entry, root):
         require(instant(reply["since"]) == TIMESTAMP - 600 and instant(reply["until"]) == TIMESTAMP + 85_800,
                 f"{label} window")
     metadata = {"message_id": 3, "chat_id": 7, "ts": TIMESTAMP, "is_from_me": False,
-                "handle": "synthetic-handle@example.invalid", "has_attachment": False}
+                "handle": "synthetic-handle@example.invalid", "has_attachment": False,
+                "sender": None}
     message = {**metadata, "text": "Synthetic attributed body"}
     require(responses["recent_messages"]["messages"] == [message]
             and responses["recent_messages"]["next_cursor"] is None, "recent_messages page")
@@ -210,6 +211,8 @@ def exercise(fixture_entry, root):
             and responses["search_messages"]["next_cursor"] is None, "search_messages page")
     count = responses["count_messages"]
     require((count["total"], count["incoming"], count["outgoing"]) == (1, 1, 0), "count_messages totals")
+    require(count["contact"] == {"handle": "synthetic-handle@example.invalid", "name": None},
+            "count_messages contact")
     del metadata["chat_id"]
     require(responses["get_conversation"] == {
         "chat_id": 7, "n_messages": 1,
