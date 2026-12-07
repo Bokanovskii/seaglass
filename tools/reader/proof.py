@@ -30,13 +30,15 @@ def fixture(path):
         db.executescript("""
             CREATE TABLE message (ROWID INTEGER PRIMARY KEY, text, attributedBody, date,
                 date_edited, date_retracted, is_from_me, handle_id, associated_message_type);
-            CREATE TABLE chat (ROWID INTEGER PRIMARY KEY, style);
+            CREATE TABLE chat (ROWID INTEGER PRIMARY KEY, style, display_name);
             CREATE TABLE chat_message_join (chat_id, message_id);
             CREATE TABLE chat_handle_join (chat_id, handle_id);
             CREATE TABLE handle (ROWID INTEGER PRIMARY KEY, id);
             CREATE TABLE attachment (ROWID INTEGER PRIMARY KEY, filename);
             CREATE TABLE message_attachment_join (message_id, attachment_id);
             INSERT INTO handle VALUES (1, 'synthetic-handle@example.invalid');
+            INSERT INTO chat VALUES (7, 45, NULL);
+            INSERT INTO chat_handle_join VALUES (7, 1);
             INSERT INTO chat_message_join VALUES (7, 3);
         """)
         db.execute(
@@ -204,10 +206,11 @@ def exercise(fixture_entry, root):
                 "handle": "synthetic-handle@example.invalid", "has_attachment": False,
                 "sender": None}
     message = {**metadata, "text": "Synthetic attributed body"}
-    require(responses["recent_messages"]["messages"] == [message]
+    chats = [{"chat_id": 7, "name": "synthetic-handle@example.invalid"}]
+    require(responses["recent_messages"]["messages"] == [message] and responses["recent_messages"]["chats"] == chats
             and responses["recent_messages"]["next_cursor"] is None, "recent_messages page")
     require(responses["recent_metadata"]["messages"] == [metadata], "metadata read returned text")
-    require(responses["search_messages"]["messages"] == [message]
+    require(responses["search_messages"]["messages"] == [message] and responses["search_messages"]["chats"] == chats
             and responses["search_messages"]["next_cursor"] is None, "search_messages page")
     count = responses["count_messages"]
     require((count["total"], count["incoming"], count["outgoing"]) == (1, 1, 0), "count_messages totals")
@@ -215,7 +218,7 @@ def exercise(fixture_entry, root):
             "count_messages contact")
     del metadata["chat_id"]
     require(responses["get_conversation"] == {
-        "chat_id": 7, "n_messages": 1,
+        "chat_id": 7, "name": "synthetic-handle@example.invalid", "n_messages": 1,
         "messages": [{**metadata, "text": "Synthetic attributed body", "attachment_kind": None}],
     }, "attributed-only row did not decode in get_conversation")
 
