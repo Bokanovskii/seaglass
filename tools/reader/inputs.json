@@ -1,6 +1,6 @@
 {
   "sourceRevision": "ce4d6c4ea972239744508a0c89d4a91f403109c2",
-  "backendRevision": "2380d4f5dda4f4be0b6853dfa1da23152daa60bf",
+  "backendRevision": "0f3b533992434d1272650b525f9eef9bf150c115",
   "toolchain": {
     "xcode": "Xcode 26.6\nBuild version 17F113",
     "clang": "Apple clang version 21.0.0 (clang-2100.1.1.101)",
@@ -22,8 +22,8 @@
       "sha256": "0a9c8e34352dad46006aa82836d5383bff9dc6bc9ce5a60553c05aa30e6ad1f9"
     },
     "reader.py": {
-      "url": "https://github.com/Bokanovskii/grogu-openclaw/blob/2380d4f5dda4f4be0b6853dfa1da23152daa60bf/grogu/protected/seaglass-reader/reader.py",
-      "sha256": "fa10d038f2faf4ed6b0df62060de91ef289476efae552750274707da91bf3237"
+      "url": "https://github.com/Bokanovskii/grogu-openclaw/blob/0f3b533992434d1272650b525f9eef9bf150c115/grogu/protected/seaglass-reader/reader.py",
+      "sha256": "034d9aaa61ea02b46d64c62cfff43ba47df8de010d6ba552dc43cc05db256cb6"
     },
     "pytypedstream-0.1.0-py3-none-any.whl": {
       "url": "https://files.pythonhosted.org/packages/0d/1a/dbbbad9690c24506aec4571bc6613a5625b163b1607777109c9dabdbec07/pytypedstream-0.1.0-py3-none-any.whl",

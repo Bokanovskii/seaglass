@@ -1,6 +1,6 @@
 # Build the native Seaglass reader
 
-The reader is a separate executable for the owner's personal assistant. It returns message text, sender handles, and message counts to the owner's chosen assistant.
+The reader is a separate executable for the owner's personal assistant. It returns message text, sender handles with their Contacts names, and message counts to the owner's chosen assistant.
 The build produces an unsigned archive for the release lead. It does not install anything or request Full Disk Access.
 
 ## Prepare the offline inputs
