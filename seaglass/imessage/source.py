@@ -71,11 +71,7 @@ def assert_schema(con: sqlite3.Connection, attached_as: str = "im") -> None:
     """
     missing = {}
     for table, columns in EXPECTED_SCHEMA.items():
-        try:
-            rows = con.execute(f"pragma {attached_as}.table_info({table})").fetchall()
-        except sqlite3.OperationalError as error:
-            missing[table] = f"table query failed: {error}"
-            continue
+        rows = con.execute(f"pragma {attached_as}.table_info({table})").fetchall()
         present = {row[1] for row in rows}
         gap = columns - present
         if gap:

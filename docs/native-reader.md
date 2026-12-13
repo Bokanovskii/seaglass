@@ -62,6 +62,10 @@ Use `name` for `recent_messages`, `count_messages`, `search_messages`, or `get_c
 The first three accept a time window: `day` (a calendar day in local time), or `since` and `until`. The window defaults to the last 24 hours.
 To read the next page, pass the reply's `next_cursor` back as `cursor` with the same window. Pages are not a snapshot: an edit between pages can move a message.
 The reader returns one JSON response or a fixed error without database paths or private content.
+On exit 1, the dispatcher can write one `SEAGLASS_FAILURE:<code>` line before
+the fixed native error. The code is `database-open`, `database-permission`,
+`database-locked`, `database-schema`, `database-query`, or `invalid-arguments`.
+The absence of this line does not identify a database failure.
 The caller must make sure that the payload matches the reviewed inventory before launch. The reader does not authenticate its own files.
 The caller must launch the released executable with an empty environment. The local proof covers Python startup variables, not dynamic loader overrides.
 
