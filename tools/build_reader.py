@@ -23,7 +23,7 @@ import zipfile
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
 IDENTIFIER = "ai.grogu.seaglass-reader"
-SOURCE = "ce4d6c4ea972239744508a0c89d4a91f403109c2"
+SOURCE = "138d346514598a2293e273fe1468cdb38e0a5b75"
 BACKEND = "3bf897326e4d04e3839a304fc155ff3303143488"
 PYTHON = "3.13"
 PYTHON_SOURCE = f"Python-{PYTHON}.18"
@@ -219,7 +219,10 @@ def stage_files(payload, src, inputs, env):
         )
         write(payload / "deps" / ("licenses/seaglass.txt" if name == "LICENSE" else name), data)
     write(payload / "deps/grogu_seaglass_reader.py", (inputs / "reader.py").read_bytes())
-    write(payload / "deps/reader_host.py", (HERE / "reader/host.py").read_bytes())
+    host = subprocess.check_output(
+        ["/usr/bin/git", "cat-file", "blob", f"{SOURCE}:tools/reader/host.py"], cwd=REPO, env=env,
+    )
+    write(payload / "deps/reader_host.py", host)
 
     wheel_files(
         inputs / "pytypedstream-0.1.0-py3-none-any.whl", payload,
