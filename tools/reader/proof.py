@@ -225,12 +225,7 @@ def exercise(fixture_entry, root):
     invalid = (
         b" ",
         b"\0",
-        b'{"name":"search_messages","arguments":{}}',
         b'{"name":"sync_index","arguments":{}}',
-        b'{"name":"recent_messages","arguments":{"day":"today","since":"2001-01-01"}}',
-        b'{"name":"recent_messages","arguments":{"cursor":"not-a-cursor"}}',
-        b'{"name":"recent_messages","arguments":{"limit":51}}',
-        b'{"name":"count_messages","arguments":{"limit":1}}',
         b'{"name":"recent_messages","arguments":{},"database":"/not-authorized"}',
         b'{"name":"recent_messages","name":"get_conversation","arguments":{}}',
         b'[' + b' ' * 16_384 + b']',
@@ -239,6 +234,18 @@ def exercise(fixture_entry, root):
         result = invoke(fixture_entry, data)
         require(result.returncode == 1 and not result.stdout
                 and result.stderr == REQUEST_ERROR, "invalid request accepted")
+    invalid_arguments = (
+        b'{"name":"search_messages","arguments":{}}',
+        b'{"name":"recent_messages","arguments":{"day":"today","since":"2001-01-01"}}',
+        b'{"name":"recent_messages","arguments":{"cursor":"not-a-cursor"}}',
+        b'{"name":"recent_messages","arguments":{"limit":51}}',
+        b'{"name":"count_messages","arguments":{"limit":1}}',
+    )
+    for data in invalid_arguments:
+        result = invoke(fixture_entry, data)
+        require(result.returncode == 1 and not result.stdout
+                and result.stderr == b"SEAGLASS_FAILURE:invalid-arguments\n" + REQUEST_ERROR,
+                "invalid arguments missing a bounded diagnostic")
     require(len(list(trap.iterdir())) == 4, "Python wrote startup or bytecode files")
     return responses
 
