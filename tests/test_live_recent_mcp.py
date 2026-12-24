@@ -118,6 +118,43 @@ def _iso(apple_seconds):
     return datetime.fromtimestamp(apple_to_unix(apple_seconds), timezone.utc).isoformat()
 
 
+def test_live_literal_search_uses_message_pages_without_the_index(live):
+    async def call(arguments):
+        result = await mcp.server.call_tool("recent_messages", arguments)
+        assert not result.is_error
+        return json.loads(result.content[0].text)
+
+    match = asyncio.run(call({"query": "SYNTHETIC BODY", "chat_id": 1}))
+    assert match["since"] is None
+    assert [message["text"] for message in match["messages"]] == ["synthetic body"]
+    assert match["next_cursor"] is None
+
+    excluded = asyncio.run(call({"query": "synthetic body", "until": _iso(START)}))
+    assert excluded["messages"] == []
+    with pytest.raises(UnexpectedToolError) as error:
+        asyncio.run(call({"query": " "}))
+    assert str(error.value.__cause__) == "query must be nonempty text"
+
+
+def test_literal_search_reports_unreadable_bodies_and_resumes(live, monkeypatch):
+    with sqlite3.connect(live) as writer:
+        writer.executemany(
+            "INSERT INTO message (ROWID,date,is_from_me,handle_id,associated_message_type,text,attributedBody) "
+            "VALUES (?,?,0,1,0,?,?)",
+            [(2, START + 1, None, b"bad"), (3, START + 2, "another synthetic body", None),
+             (4, START - 1, "other text", None)],
+        )
+        writer.executemany("INSERT INTO chat_message_join VALUES (1,?)", [(2,), (3,), (4,)])
+    monkeypatch.setattr(source, "decode_attributed_body", lambda body: None)
+    page = mcp.recent_messages(query="synthetic", limit=2)
+    assert [message["message_id"] for message in page["messages"]] == [3, 1]
+    assert page["undecodable"] == 1
+    assert page["next_cursor"] == f"{START * 10**9}:1"
+    rest = mcp.recent_messages(query="synthetic", cursor=page["next_cursor"])
+    assert rest["messages"] == [] and rest["next_cursor"] is None
+    assert "undecodable" not in rest
+
+
 def test_mixed_units_exclusive_until_dedup_and_cursor_paging(live):
     with sqlite3.connect(live) as con:
         for rowid, date in [(2, (START + 200) * 10**9), (3, START + 200), (4, START + 300), (99, START - 100)]:
@@ -519,7 +556,9 @@ print(json.dumps({"elapsed_s": round(time.perf_counter()-start, 3),
 def test_registered_schema_exposes_contract_bounds():
     tools = asyncio.run(mcp.server.list_tools())
     schema = next(tool.input_schema for tool in tools if tool.name == "recent_messages")
-    assert set(schema["properties"]) == {"day", "since", "until", "chat_id", "handle", "limit", "cursor", "include_text"}
+    assert set(schema["properties"]) == {
+        "day", "since", "until", "chat_id", "handle", "limit", "cursor", "include_text", "query",
+    }
     assert schema["properties"]["limit"]["maximum"] == 100
 
 

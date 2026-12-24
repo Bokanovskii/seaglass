@@ -9,9 +9,9 @@ from datetime import datetime
 import pytest
 
 from conftest import build_fixture_chat_db
-from seaglass.imessage import source
+from seaglass.imessage import source, window
 from seaglass.imessage.source import connect_readonly
-from seaglass.imessage.window import count, read_page, resolve_window
+from seaglass.imessage.window import count, read_page, resolve_window, search_page
 
 START = 700000000
 ALICE = "alice@example.invalid"
@@ -128,15 +128,48 @@ def test_chat_and_handle_filters_and_counts(con):
     assert count(con, _all(), chat_id=2, handle=BOB) == {"total": 3, "incoming": 1, "outgoing": 2}
 
 
-def test_contains_scan_limit_returns_short_page_with_cursor(con):
-    rows, cursor = read_page(con, _all(), limit=2, contains="THREE", scan_limit=2)
-    assert rows == [] and cursor is not None
-    rows, cursor = read_page(con, _all(), limit=2, contains="THREE", scan_limit=2, cursor=cursor)
-    assert rows == [] and cursor is not None
-    rows, cursor = read_page(con, _all(), limit=2, contains="THREE", scan_limit=2, cursor=cursor)
-    assert [row.text for row in rows] == ["Three"] and cursor is not None
-    rows, cursor = read_page(con, _all(), limit=2, contains="THREE", scan_limit=2, cursor=cursor)
-    assert rows == [] and cursor is None
+def test_search_reaches_old_attributed_match_past_dense_nonmatches(tmp_path, monkeypatch):
+    path = build_fixture_chat_db(tmp_path, [{
+        "chat_id": 1, "handles": [ALICE],
+        "messages": [(None, START, False, 0)] + [
+            ("other text", (START + n) * 10**9, False, 0) for n in range(1, 2002)
+        ],
+    }])
+    with sqlite3.connect(path) as writer:
+        writer.execute("CREATE INDEX join_by_message ON chat_message_join(message_id)")
+        writer.execute("UPDATE message SET attributedBody=X'01' WHERE ROWID=1")
+    monkeypatch.setattr(source, "decode_attributed_body", lambda body: "Straße")
+    with connect_readonly(path) as reader:
+        all_history = resolve_window(query="STRASSE", now=_now)
+        assert all_history.since is None
+        page = search_page(reader, all_history, limit=2, contains="STRASSE", chat_id=1, handle=ALICE)
+        assert [(row.rowid, row.text) for row in page.rows] == [(1, "Straße")]
+        assert page.next_cursor is None and not page.search_incomplete
+        day = resolve_window(day="2024-03-10", query="STRASSE", now=_now)
+        assert search_page(reader, day, contains="STRASSE", limit=2).rows == []
+
+
+def test_search_pages_across_mixed_units_and_equal_dates(con):
+    results = []
+    cursor = None
+    for _ in range(4):
+        page = search_page(con, _all(), limit=1, contains="e", cursor=cursor)
+        results.extend(_ids(page.rows))
+        cursor = page.next_cursor
+    assert results == [(50, 2), (5, 2), (3, 1), (1, 1)]
+    assert cursor is None
+
+
+def test_search_budget_resumes_after_last_examined_nonmatch(con, monkeypatch):
+    clock = iter([0.0, 0.0, 0.0, 3.0])
+    monkeypatch.setattr(window, "monotonic", lambda: next(clock, 3.0))
+    partial = search_page(con, _all(), limit=2, contains="five")
+    assert partial.rows == [] and partial.search_incomplete
+    assert partial.next_cursor == f"{(START + 5) * 10**9}:6"
+    monkeypatch.setattr(window, "monotonic", lambda: 0.0)
+    resumed = search_page(con, _all(), limit=2, contains="five", cursor=partial.next_cursor)
+    assert _ids(resumed.rows) == [(5, 2)]
+    assert resumed.next_cursor is None and not resumed.search_incomplete
 
 
 def test_metadata_reads_never_decode_bodies(con, monkeypatch):

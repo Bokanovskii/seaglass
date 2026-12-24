@@ -119,7 +119,7 @@ sys.meta_path.insert(0, NoReadTripwire())
         expect_witness(invoke())
         expect_failure(invoke(input=b"\n"), "whitespace produced the witness")
         # An approved request must reach the tripwire, not the dry branch.
-        result = invoke(input=b'{"name":"recent_messages","arguments":{}}')
+        result = invoke(input=b'{"name":"search_messages","arguments":{}}')
         require(result.returncode == 97 and not result.stdout, "provider tripwire did not fire")
 
         host.write_bytes(b"raise RuntimeError('synthetic host import failure')\n")
@@ -181,16 +181,15 @@ def exercise(fixture_entry, root):
                 and result.stderr == b"Seaglass reader accepts no arguments.\n", f"accepted {flag}")
 
     window = {"since": "2001-01-01T00:00:00+00:00", "until": "2001-01-02T00:00:00+00:00"}
-    requests = {
-        "recent_messages": {**window, "limit": 1},
-        "recent_metadata": {**window, "include_text": False},
-        "count_messages": {**window, "handle": "synthetic-handle@example.invalid"},
-        "search_messages": {**window, "query": "ATTRIBUTED"},
-        "get_conversation": {"chat_id": 7, "limit": 1},
-    }
+    requests = (
+        ("listing", "search_messages", {**window, "limit": 1}),
+        ("metadata", "search_messages", {**window, "include_text": False}),
+        ("search", "search_messages", {"query": "ATTRIBUTED"}),
+        ("count_messages", "count_messages", {**window, "handle": "synthetic-handle@example.invalid"}),
+        ("get_conversation", "get_conversation", {"chat_id": 7, "limit": 1}),
+    )
     responses = {}
-    for label, arguments in requests.items():
-        name = "recent_messages" if label == "recent_metadata" else label
+    for label, name, arguments in requests:
         result = invoke(fixture_entry, json.dumps({"name": name, "arguments": arguments}).encode())
         require(result.returncode == 0 and not result.stderr, f"{label}: {result.stderr!r}")
         responses[label] = json.loads(result.stdout)
@@ -198,7 +197,7 @@ def exercise(fixture_entry, root):
     def instant(value):
         return datetime.fromisoformat(value).timestamp()
 
-    for label in ("recent_messages", "recent_metadata", "count_messages", "search_messages"):
+    for label in ("listing", "metadata", "count_messages"):
         reply = responses[label]
         require(instant(reply["since"]) == TIMESTAMP - 600 and instant(reply["until"]) == TIMESTAMP + 85_800,
                 f"{label} window")
@@ -207,11 +206,11 @@ def exercise(fixture_entry, root):
                 "sender": None}
     message = {**metadata, "text": "Synthetic attributed body"}
     chats = [{"chat_id": 7, "name": "synthetic-handle@example.invalid"}]
-    require(responses["recent_messages"]["messages"] == [message] and responses["recent_messages"]["chats"] == chats
-            and responses["recent_messages"]["next_cursor"] is None, "recent_messages page")
-    require(responses["recent_metadata"]["messages"] == [metadata], "metadata read returned text")
-    require(responses["search_messages"]["messages"] == [message] and responses["search_messages"]["chats"] == chats
-            and responses["search_messages"]["next_cursor"] is None, "search_messages page")
+    require(responses["listing"]["messages"] == [message] and responses["listing"]["chats"] == chats
+            and responses["listing"]["next_cursor"] is None, "listing page")
+    require(responses["metadata"]["messages"] == [metadata], "metadata read returned text")
+    require(responses["search"]["messages"] == [message] and responses["search"]["chats"] == chats
+            and responses["search"]["since"] is None and responses["search"]["next_cursor"] is None, "search page")
     count = responses["count_messages"]
     require((count["total"], count["incoming"], count["outgoing"]) == (1, 1, 0), "count_messages totals")
     require(count["contact"] == {"handle": "synthetic-handle@example.invalid", "name": None},
@@ -226,8 +225,9 @@ def exercise(fixture_entry, root):
         b" ",
         b"\0",
         b'{"name":"sync_index","arguments":{}}',
-        b'{"name":"recent_messages","arguments":{},"database":"/not-authorized"}',
-        b'{"name":"recent_messages","name":"get_conversation","arguments":{}}',
+        b'{"name":"recent_messages","arguments":{}}',
+        b'{"name":"search_messages","arguments":{},"database":"/not-authorized"}',
+        b'{"name":"search_messages","name":"get_conversation","arguments":{}}',
         b'[' + b' ' * 16_384 + b']',
     )
     for data in invalid:
@@ -235,10 +235,10 @@ def exercise(fixture_entry, root):
         require(result.returncode == 1 and not result.stdout
                 and result.stderr == REQUEST_ERROR, "invalid request accepted")
     invalid_arguments = (
-        b'{"name":"search_messages","arguments":{}}',
-        b'{"name":"recent_messages","arguments":{"day":"today","since":"2001-01-01"}}',
-        b'{"name":"recent_messages","arguments":{"cursor":"not-a-cursor"}}',
-        b'{"name":"recent_messages","arguments":{"limit":51}}',
+        b'{"name":"search_messages","arguments":{"query":""}}',
+        b'{"name":"search_messages","arguments":{"day":"today","since":"2001-01-01"}}',
+        b'{"name":"search_messages","arguments":{"cursor":"not-a-cursor"}}',
+        b'{"name":"search_messages","arguments":{"limit":51}}',
         b'{"name":"count_messages","arguments":{"limit":1}}',
     )
     for data in invalid_arguments:
@@ -250,7 +250,7 @@ def exercise(fixture_entry, root):
     return responses
 
 
-def qualify(stage, work, src, env, checker, build):
+def qualify(stage, work, src, env, checker, build, revision):
     require(os.getuid() == 501, "qualification requires the normal macOS owner UID (501)")
     payload = stage / "payload"
     check(checker, payload, stage / "manifest.json", build)
@@ -258,7 +258,7 @@ def qualify(stage, work, src, env, checker, build):
     shutil.copytree(payload, candidate)
     signature = sign(candidate, build)
     inventory = stage / "local-ad-hoc-manifest.json"
-    build.write(inventory, build.json_bytes(build.manifest(candidate)))
+    build.write(inventory, build.json_bytes(build.manifest(candidate, revision)))
     check(checker, candidate, inventory, build)
     candidate_links = build.native_receipt(candidate)
     require(candidate_links == build.native_receipt(payload), "signing changed native linkage")
@@ -270,10 +270,10 @@ def qualify(stage, work, src, env, checker, build):
     sign(fixture_payload, build)
     exercise_no_read(fixture_payload, proof_root, build)
     fixture(proof_root / "synthetic.db")
-    before = build.manifest(fixture_payload)
+    before = build.manifest(fixture_payload, revision)
     database_sha = build.digest(proof_root / "synthetic.db")
     responses = exercise(fixture_payload / build.ENTRY, proof_root)
-    require(before == build.manifest(fixture_payload), "reader changed its own payload")
+    require(before == build.manifest(fixture_payload, revision), "reader changed its own payload")
     require(database_sha == build.digest(proof_root / "synthetic.db"), "synthetic database changed")
 
     # Tamper only with the disposable copy and check it against the original signed inventory.
