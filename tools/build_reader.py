@@ -23,8 +23,6 @@ import zipfile
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
 IDENTIFIER = "ai.grogu.seaglass-reader"
-SOURCE = "138d346514598a2293e273fe1468cdb38e0a5b75"
-BACKEND = "3bf897326e4d04e3839a304fc155ff3303143488"
 PYTHON = "3.13"
 PYTHON_SOURCE = f"Python-{PYTHON}.18"
 STDLIB = f"lib/python{PYTHON}"
@@ -34,8 +32,7 @@ EXTENSION = f"{STDLIB}/lib-dynload/_sqlite3.so"
 NATIVE = (ENTRY, f"lib/{DYLIB}", EXTENSION)
 INPUT_FILES = {
     f"{PYTHON_SOURCE}.tar.xz", f"{PYTHON_SOURCE}.tar.xz.sigstore",
-    "sqlite-amalgamation-3540100.zip", "reader.py", "pytypedstream-0.1.0-py3-none-any.whl",
-    "mcp-2.3.0-py3-none-any.whl", "pydantic-2.12.5-py3-none-any.whl",
+    "sqlite-amalgamation-3540100.zip", "pytypedstream-0.1.0-py3-none-any.whl",
 }
 SYSTEM_LIBRARIES = {"/usr/lib/libSystem.B.dylib"}
 CORE_FOUNDATION = "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation"
@@ -51,8 +48,42 @@ SEAGLASS_FILES = (
     "seaglass/imessage/conversation.py",
     "seaglass/imessage/source.py",
     "seaglass/imessage/window.py",
-    "seaglass/mcp_server.py",
 )
+READER_MODULES = {
+    "tools/reader/dispatcher.py": "grogu_seaglass_reader.py",
+    "tools/reader/host.py": "reader_host.py",
+}
+NATIVE_SOURCES = ("entry.c", "Info.plist", "proof.py")
+SOURCE_PATHS = (
+    *SEAGLASS_FILES, *READER_MODULES, "LICENSE", "tools/build_reader.py", "tools/reader/inputs.json",
+    *(f"tools/reader/{name}" for name in NATIVE_SOURCES),
+)
+GIT_ENV = {**TOOL_ENV, "GIT_NO_LAZY_FETCH": "1"}
+
+
+def checked_source_revision(repo=REPO):
+    head = output(["/usr/bin/git", "rev-parse", "--verify", "HEAD^{commit}"], cwd=repo, env=GIT_ENV)
+    dirty = output(
+        ["/usr/bin/git", "--no-optional-locks", "status", "--porcelain",
+         "--untracked-files=all", "--ignored=matching", "--", *SOURCE_PATHS],
+        cwd=repo, env=GIT_ENV,
+    )
+    if dirty:
+        raise ValueError(f"Commit or remove changes to reader build inputs:\n{dirty}")
+    tracked = output(
+        ["/usr/bin/git", "ls-tree", "-r", "--name-only", head, "--", *SOURCE_PATHS],
+        cwd=repo, env=GIT_ENV,
+    )
+    missing = set(SOURCE_PATHS) - set(tracked.splitlines())
+    if missing:
+        raise ValueError(f"Reader inputs missing from HEAD: {', '.join(sorted(missing))}")
+    return head
+
+
+def source_blob(revision, name):
+    return subprocess.check_output(
+        ["/usr/bin/git", "cat-file", "blob", f"{revision}:{name}"], cwd=REPO, env=GIT_ENV,
+    )
 
 
 def digest(path):
@@ -173,15 +204,16 @@ def build_python(work, inputs, env):
 
 def compile_entry(src, payload, env, *, synthetic=False):
     entry = payload / ENTRY
+    reader = src / "seaglass-reader"
     entry.parent.mkdir(parents=True, exist_ok=True)
     run([
         env["CC"], "-target", "arm64-apple-macosx14.0", "-isysroot", env["SDKROOT"],
         "-O2", "-g0", "-Wall", "-Wextra", "-Werror",
         "-Wl,-rpath,@loader_path/../lib",
-        "-Wl,-sectcreate,__TEXT,__info_plist," + str(HERE / "reader/Info.plist"),
+        "-Wl,-sectcreate,__TEXT,__info_plist," + str(reader / "Info.plist"),
         *(["-DSEAGLASS_SYNTHETIC_PROOF"] if synthetic else []),
         "-I", str(src), "-I", str(src / "Include"),
-        str(HERE / "reader/entry.c"), str(payload / "lib" / DYLIB), "-o", str(entry),
+        str(reader / "entry.c"), str(payload / "lib" / DYLIB), "-o", str(entry),
     ], env=env)
     entry.chmod(0o755)
 
@@ -201,7 +233,7 @@ def wheel_files(wheel, payload, keep):
         raise ValueError(f"No reviewed files in {wheel.name}.")
 
 
-def stage_files(payload, src, inputs, env):
+def stage_files(payload, src, inputs, env, revision):
     for path in sorted((src / "Lib").rglob("*.py")):
         relative = path.relative_to(src / "Lib")
         if set(relative.parts) & {"test", "tests", "ensurepip", "idlelib", "tkinter", "turtledemo"}:
@@ -211,18 +243,15 @@ def stage_files(payload, src, inputs, env):
     write(payload / "lib" / DYLIB, (src / DYLIB).read_bytes())
     extension, = (src / "Modules").glob("_sqlite3.*.so")
     write(payload / EXTENSION, extension.read_bytes())
+    for name in NATIVE_SOURCES:
+        write(src / "seaglass-reader" / name, source_blob(revision, f"tools/reader/{name}"))
     compile_entry(src, payload, env)
 
     for name in (*SEAGLASS_FILES, "LICENSE"):
-        data = subprocess.check_output(
-            ["/usr/bin/git", "cat-file", "blob", f"{SOURCE}:{name}"], cwd=REPO, env=env,
-        )
-        write(payload / "deps" / ("licenses/seaglass.txt" if name == "LICENSE" else name), data)
-    write(payload / "deps/grogu_seaglass_reader.py", (inputs / "reader.py").read_bytes())
-    host = subprocess.check_output(
-        ["/usr/bin/git", "cat-file", "blob", f"{SOURCE}:tools/reader/host.py"], cwd=REPO, env=env,
-    )
-    write(payload / "deps/reader_host.py", host)
+        write(payload / "deps" / ("licenses/seaglass.txt" if name == "LICENSE" else name),
+              source_blob(revision, name))
+    for source, target in READER_MODULES.items():
+        write(payload / "deps" / target, source_blob(revision, source))
 
     wheel_files(
         inputs / "pytypedstream-0.1.0-py3-none-any.whl", payload,
@@ -230,17 +259,6 @@ def stage_files(payload, src, inputs, env):
         and name != "typedstream/__main__.py"
         else f"licenses/pytypedstream-{Path(name).name}" if ".dist-info/COPYING" in name else None,
     )
-    # These provenance files satisfy the backend inventory check. The reader never imports
-    # either package or the Seaglass MCP server, so their server dependencies are not staged.
-    for package, version, path in (
-        ("mcp", "2.3.0", "mcp/server/__init__.py"),
-        ("pydantic", "2.12.5", "pydantic/__init__.py"),
-    ):
-        wheel_files(
-            inputs / f"{package}-{version}-py3-none-any.whl", payload,
-            lambda name: name if name == path
-            else f"licenses/{package}.txt" if name.endswith(".dist-info/licenses/LICENSE") else None,
-        )
 
 
 def native_receipt(payload):
@@ -274,9 +292,9 @@ def native_receipt(payload):
     return receipt
 
 
-def manifest(payload):
+def manifest(payload, revision):
     return {
-        "sourceRevision": SOURCE,
+        "sourceRevision": revision,
         "pythonVersion": PYTHON,
         "files": {
             path.relative_to(payload).as_posix(): digest(path)
@@ -314,11 +332,11 @@ def remove_signatures(payload):
             raise ValueError(f"Expected unsigned native code: {name}")
 
 
-def run_proof(stage, work, src, env, checker):
-    module_spec = importlib.util.spec_from_file_location("reader_proof", HERE / "reader/proof.py")
+def run_proof(stage, work, src, env, checker, revision):
+    module_spec = importlib.util.spec_from_file_location("reader_proof", src / "seaglass-reader/proof.py")
     module = importlib.util.module_from_spec(module_spec)
     module_spec.loader.exec_module(module)
-    module.qualify(stage, work, src, env, checker, sys.modules[__name__])
+    module.qualify(stage, work, src, env, checker, sys.modules[__name__], revision)
 
 
 def main():
@@ -336,11 +354,9 @@ def main():
         raise ValueError("Use an existing, empty, canonical absolute 0700 staging directory that you own.")
     inputs = args.inputs_lock.resolve(strict=True).parent
     lock = json.loads(args.inputs_lock.read_bytes())
-    if (
-        lock["sourceRevision"] != SOURCE or lock["backendRevision"] != BACKEND
-        or lock["inputs"].keys() != INPUT_FILES
-    ):
-        raise ValueError("Input lock does not match the reviewed source revisions and input set.")
+    if lock.keys() != {"toolchain", "inputs"} or lock["inputs"].keys() != INPUT_FILES:
+        raise ValueError("Input lock does not match the reviewed toolchain and input set.")
+    revision = checked_source_revision()
     for name, pin in lock["inputs"].items():
         if digest(inputs / name) != pin["sha256"]:
             raise ValueError(f"Input digest mismatch: {name}")
@@ -352,16 +368,16 @@ def main():
         src = build_python(work, inputs, env)
         payload = work / "payload"
         payload.mkdir(mode=0o700)
-        stage_files(payload, src, inputs, env)
+        stage_files(payload, src, inputs, env, revision)
         remove_signatures(payload)
         receipt = native_receipt(payload)
-        write(work / "manifest.json", json_bytes(manifest(payload)))
+        write(work / "manifest.json", json_bytes(manifest(payload, revision)))
         pack(payload, work / "seaglass-reader-unsigned.tar.gz")
         write(work / "native-unsigned.json", json_bytes(receipt))
         for name in ("payload", "manifest.json", "seaglass-reader-unsigned.tar.gz", "native-unsigned.json"):
             (work / name).rename(stage / name)
         if args.proof_checker:
-            run_proof(stage, work, src, env, args.proof_checker.resolve(strict=True))
+            run_proof(stage, work, src, env, args.proof_checker.resolve(strict=True), revision)
     for name in ("manifest.json", "seaglass-reader-unsigned.tar.gz"):
         print(f"{digest(stage / name)}  {name}")
 

@@ -27,7 +27,7 @@ stderr.
 
 Tools:
 
-- `recent_messages(...)` -- bounded live date/chat paging, no semantic resources.
+- `recent_messages(...)` -- live message pages with optional literal search, no semantic resources.
 - `search_messages(query, max_sessions=8, redact=False)` -- the main
   tool: full pre-filter -> RRF -> rerank -> aggregate -> expand ->
   hydrate -> format pipeline.
@@ -362,19 +362,26 @@ def recent_messages(
     limit: Annotated[int, Field(strict=True, ge=1, le=100)] = 50,
     cursor: Annotated[Optional[str], Field(strict=True, max_length=48)] = None,
     include_text: Annotated[bool, Field(strict=True)] = True,
+    query: Annotated[Optional[str], Field(strict=True, min_length=1, max_length=256)] = None,
 ) -> dict:
-    """Read iMessages from live chat.db, newest first, never the search index.
+    """Use this first for recent messages, a date range, one person or chat, or exact words.
 
+    Reads individual messages from live chat.db, newest first. It does not
+    open the search index or load models.
     `day` is today, yesterday or YYYY-MM-DD and covers that local calendar
     day. Otherwise `since` and `until` are ISO 8601 dates or date-times in
     local time unless they carry an offset; `since` is inclusive, `until`
-    is exclusive, and a date-only `until` includes that day. With no window
-    the last 24 hours are read. `handle` keeps messages from that contact
-    and your messages to chats that include it. Pass the same window and
-    filters with `next_cursor` for the next page; null means the last page.
-    include_text=false omits bodies and never decodes attributedBody.
+    is exclusive, and a date-only `until` includes that day. Without dates,
+    listing reads the last 24 hours and a query searches all history.
+    A query ignores case and has no default start date. `handle` keeps
+    messages from that contact and your messages to chats that include it.
+    Pass the same query, window and filters with `next_cursor` for the next
+    page. `search_incomplete: true` means the search ran out of time before
+    it could fill the page or finish. `undecodable` counts message bodies
+    the search had to skip. `include_text=false` omits text and
+    only decodes attributedBody when a query needs it.
     """
-    from seaglass.imessage.window import parse_cursor, read_page, validate_filters
+    from seaglass.imessage.window import parse_cursor, read_page, resolve_window, search_page, validate_filters
 
     if type(include_text) is not bool:
         raise ValueError("include_text must be a boolean")
@@ -382,13 +389,25 @@ def recent_messages(
     validate_filters(chat_id, handle)
     if cursor is not None:
         parse_cursor(cursor)
-    window = _window(day, since, until)
+    window = resolve_window(day=day, since=since, until=until, query=query)
+    page_status = {}
     with _live_chat() as con:
         newest = newest_message_ts(con)
-        rows, next_cursor = read_page(
-            con, window, limit=limit, cursor=cursor, chat_id=chat_id, handle=handle,
-            include_text=include_text,
-        )
+        if query is None:
+            rows, next_cursor = read_page(
+                con, window, limit=limit, cursor=cursor, chat_id=chat_id, handle=handle,
+                include_text=include_text,
+            )
+        else:
+            page = search_page(
+                con, window, limit=limit, cursor=cursor, chat_id=chat_id, handle=handle,
+                contains=query, include_text=include_text,
+            )
+            rows, next_cursor = page.rows, page.next_cursor
+            if page.search_incomplete:
+                page_status["search_incomplete"] = True
+            if page.undecodable:
+                page_status["undecodable"] = page.undecodable
     contact_index = None if _messages_only else _get_contact_index()
     messages = []
     for row in rows:
@@ -404,7 +423,7 @@ def recent_messages(
     return {
         "source": "live_chat_db", "newest_source_ts": newest,
         "since": window.since, "until": window.until, "limit": limit,
-        "next_cursor": next_cursor, "messages": messages,
+        "next_cursor": next_cursor, "messages": messages, **page_status,
     }
 
 
@@ -456,8 +475,10 @@ def search_messages(
     since: _Instant = None,
     until: _Instant = None,
 ) -> dict:
-    """Search the user's iMessage history by topic or content and return
-    ranked, hydrated conversation sessions with message_id citations.
+    """Loads large models into memory for topical search. Use only to find a topic
+    by meaning when exact words, a person, or dates are not enough.
+
+    Returns ranked conversation sessions with message_id citations.
 
     Good for topical recall ("what did we decide about the trip", "find
     where she mentioned the vet appointment"). Not good for exhaustive

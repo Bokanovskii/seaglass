@@ -1,6 +1,4 @@
 {
-  "sourceRevision": "138d346514598a2293e273fe1468cdb38e0a5b75",
-  "backendRevision": "3bf897326e4d04e3839a304fc155ff3303143488",
   "toolchain": {
     "xcode": "Xcode 26.6\nBuild version 17F113",
     "clang": "Apple clang version 21.0.0 (clang-2100.1.1.101)",
@@ -21,21 +19,9 @@
       "url": "https://sqlite.org/2026/sqlite-amalgamation-3540100.zip",
       "sha256": "0a9c8e34352dad46006aa82836d5383bff9dc6bc9ce5a60553c05aa30e6ad1f9"
     },
-    "reader.py": {
-      "url": "https://github.com/Bokanovskii/grogu-openclaw/blob/3bf897326e4d04e3839a304fc155ff3303143488/grogu/protected/seaglass-reader/reader.py",
-      "sha256": "6592e55b159ceb17b2838933b59e3fa7c644239f32cad66441ba83d5942d6d69"
-    },
     "pytypedstream-0.1.0-py3-none-any.whl": {
       "url": "https://files.pythonhosted.org/packages/0d/1a/dbbbad9690c24506aec4571bc6613a5625b163b1607777109c9dabdbec07/pytypedstream-0.1.0-py3-none-any.whl",
       "sha256": "499920d4cb8bec8fd9d9cdd4c6312765eb418c398c10371ab1c9c0051104d278"
-    },
-    "mcp-2.3.0-py3-none-any.whl": {
-      "url": "https://files.pythonhosted.org/packages/20/d7/4a2878f128df729db3ca04e71bfce26405cc2e0c9ebe19c592feeb4c61b9/mcp-2.3.0-py3-none-any.whl",
-      "sha256": "dd0c44c089d16453e8ae31a3877a0054d7a2314caaa81f5e0541b9b1734b2377"
-    },
-    "pydantic-2.12.5-py3-none-any.whl": {
-      "url": "https://files.pythonhosted.org/packages/5a/87/b70ad306ebb6f9b585f114d0ac2137d792b48be34d732d60e597c2f8465a/pydantic-2.12.5-py3-none-any.whl",
-      "sha256": "e561593fccf61e8a20fc46dfc2dfe075b8be7d0188df33f221ad1f0139180f9d"
     }
   }
 }

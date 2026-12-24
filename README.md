@@ -31,26 +31,31 @@ when a topical search needs them, then keeps them warm for that client session.
 Listing tools, recent-message reads, conversation reads and filters-only searches
 do not open the semantic index or load model weights.
 
-## Live recent iMessages over MCP
+## Live iMessages over MCP
 
 Use `recent_messages` (projected as `seaglass__recent_messages` by OpenClaw)
-for current messages, without building or syncing the index:
+to list messages or find literal text without building or syncing the index.
+Use `search_messages` only to find a topic by meaning when exact words, a person, or dates are not enough. Topical search loads large models into memory.
+Grogu's [native reader](docs/native-reader.md#reader-interface) has a separate tool interface. Its `search_messages` reads live messages without models.
 
 ```json
 {"day": null, "since": null, "until": null, "chat_id": null, "handle": null,
- "limit": 50, "cursor": null, "include_text": true}
+ "limit": 50, "cursor": null, "include_text": true, "query": null}
 ```
 
 Times use the local time zone of the process that reads chat.db.
 `day` is `today`, `yesterday` or `YYYY-MM-DD` and covers that whole calendar
 day. Otherwise `since` and `until` are ISO 8601 dates or date-times. A value
 without an offset is local time. `since` is inclusive and `until` is exclusive;
-a date-only `until` includes that day. With no window, the tool reads the last
-24 hours. `day` cannot be combined with `since` or `until`.
+a date-only `until` includes that day. Do not combine `day` with `since` or `until`.
+Without a query or dates, the tool lists the last 24 hours.
+A query matches literal text without regard to case. If you omit `since` and
+`day`, the search starts at the beginning of history. If you omit `until`,
+the search ends at the current time, unless you specify `day`.
 `limit` is 1–100. `chat_id` narrows to one chat. `handle` keeps messages from
 that phone number or email, plus your messages to chats that include it.
-Set `include_text=false` for freshness/setup checks: the `text` key is omitted
-and attributed bodies are not decoded. Attachment bytes/files are never loaded.
+Set `include_text=false` to omit the `text` key. The tool reads encoded bodies
+only when it needs them to return text or match a query. It does not open attachment files.
 
 The response contains `source: "live_chat_db"`, `newest_source_ts` (global live
 newest timestamp, independent of filters or index coverage), the resolved
@@ -63,7 +68,10 @@ unknown sender, or null for outgoing messages. Unavailable Contacts access logs
 a warning and leaves raw handles rather than guessing names.
 Rows are newest first by timestamp, then message ID. A message joined to
 several chats appears once, under its lowest chat ID or the requested chat.
-To read the next page, send the same window and filters with `next_cursor`.
+If the search has no lower bound, `since` is null. When `search_incomplete` is
+true, the search ran out of time before it could fill the page or finish.
+If `undecodable` is present, it counts message bodies that the search could not read and skipped.
+To read the next page, send the same query, window and filters with `next_cursor`.
 A null `next_cursor` means the last page. The cursor is a position, not a
 snapshot: a message added, edited or backfilled between pages can move.
 
@@ -75,7 +83,7 @@ The live source is resolved from `SEAGLASS_CHAT_DB_SOURCE`, then the app's
 `chat_db_source`, then `~/Library/Messages/chat.db`. Connections use `mode=ro`
 and `query_only`, never `immutable=1`, so committed WAL messages are visible.
 No stale snapshot fallback is allowed: missing access, schema changes, SQLite
-errors and undecodable attributed bodies produce explicit tool errors.
+errors produce explicit tool errors. Listing also reports an error for an unreadable message body.
 Grant Full Disk Access to the **actual MCP/Gateway launcher** and recreate its
 MCP process after permission/source changes; a successful terminal read does
 not prove the Gateway's child has permission.
@@ -109,7 +117,8 @@ seaglass-mcp
 They use raw sender handles instead of Contacts names. Outgoing senders remain null.
 The server does not read app configuration or fall back to another database.
 
-`search_messages` returns an error in this mode. `index_status` reports
+Topical `search_messages` returns an error in this mode. Use `recent_messages`
+with `query` for literal text search. `index_status` reports
 `search_available: false` and `stale: null`. This means that search is
 disabled, not that the index is missing or stale. The server does not use a
 search index, a snapshot, or the desktop service. It does not expose `sync_index`.
